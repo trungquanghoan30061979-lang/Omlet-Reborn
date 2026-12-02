@@ -223,15 +223,17 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
     DisposableEffect(uid) {
         if (!signedIn || uid.isBlank()) { onDispose { } }
         else {
-            val a = db.collection("friendships").whereArrayContains("memberUids", uid).addSnapshotListener { snap, error ->
-                if(error!=null) info="Lỗi tải bạn bè: ${error.message ?: error.javaClass.simpleName}"
-                friends = snap?.documents?.mapNotNull { doc ->
-                    val ids = (doc.get("memberUids") as? List<*>)?.filterIsInstance<String>() ?: return@mapNotNull null
-                    val other = ids.firstOrNull { it != uid } ?: return@mapNotNull null
-                    val names = doc.get("memberNames") as? Map<*, *>
-                    ChatFriend(other, names?.get(other) as? String ?: "Người chơi")
-                } ?: emptyList()
-            }
+            val a = db.collection("users").document(uid).collection("friends")
+                .addSnapshotListener { snap, error ->
+                    if(error!=null) {
+                        info="Lỗi tải bạn bè: ${error.message ?: error.javaClass.simpleName}"
+                    } else {
+                        friends = snap?.documents?.mapNotNull { doc ->
+                            val other = doc.getString("friendUid") ?: doc.id
+                            if(other.isBlank()) null else ChatFriend(other, doc.getString("username") ?: "Người chơi")
+                        } ?: emptyList()
+                    }
+                }
             val b = db.collection("friendRequests").document(uid).collection("incoming").addSnapshotListener { snap, error ->
                 if(error!=null) info="Lỗi tải lời mời: ${error.message ?: error.javaClass.simpleName}"
                 requests = snap?.documents?.map { ChatFriend(it.id, it.getString("senderName") ?: "Người chơi") } ?: emptyList()
@@ -297,8 +299,12 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
                             val ids=listOf(uid,person.uid).sorted()
                             val edge=db.collection("friendships").document(ids.joinToString("_"))
                             val request=db.collection("friendRequests").document(uid).collection("incoming").document(person.uid)
+                            val myFriendRef=db.collection("users").document(uid).collection("friends").document(person.uid)
+                            val theirFriendRef=db.collection("users").document(person.uid).collection("friends").document(uid)
                             db.runBatch { batch ->
                                 batch.set(edge,mapOf("memberUids" to ids,"memberNames" to mapOf(uid to myName,person.uid to person.username),"senderUid" to person.uid,"recipientUid" to uid,"createdAt" to FieldValue.serverTimestamp()))
+                                batch.set(myFriendRef,mapOf("friendUid" to person.uid,"username" to person.username,"friendshipId" to ids.joinToString("_"),"createdAt" to FieldValue.serverTimestamp()))
+                                batch.set(theirFriendRef,mapOf("friendUid" to uid,"username" to myName,"friendshipId" to ids.joinToString("_"),"createdAt" to FieldValue.serverTimestamp()))
                                 batch.delete(request)
                             }.addOnSuccessListener {
                                 info="Đã kết bạn với ${person.username}."
