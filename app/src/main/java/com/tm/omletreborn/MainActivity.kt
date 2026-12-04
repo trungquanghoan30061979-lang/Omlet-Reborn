@@ -284,7 +284,9 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
                         db.collection("friendRequests").document(person.uid).collection("incoming").document(uid)
                             .set(mapOf("senderUid" to uid,"senderName" to myName,"recipientUid" to person.uid,"createdAt" to FieldValue.serverTimestamp()))
                             .addOnSuccessListener { info="Đã gửi lời mời kết bạn."; result=null }
-                            .addOnFailureListener { info="Không gửi được lời mời kết bạn." }
+                            .addOnFailureListener { error ->
+                                info="Lỗi gửi lời mời: ${error.message ?: error.javaClass.simpleName}"
+                            }
                     }) { Text("Kết bạn") }
                 }
             }
