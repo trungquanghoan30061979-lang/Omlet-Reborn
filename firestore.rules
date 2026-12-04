@@ -44,12 +44,18 @@ service cloud.firestore {
     }
     // Friend requests: sender writes to recipient's incoming folder; recipient may read/delete.
     match /friendRequests/{recipientUid}/incoming/{senderUid} {
-      allow create: if signedIn() && request.auth.uid == senderUid
-        && request.resource.data.senderUid == senderUid
-        && request.resource.data.recipientUid == recipientUid
-        && request.resource.data.senderName is string;
-      allow read, delete: if signedIn() && request.auth.uid == recipientUid;
-      allow update: if false;
+      function validFriendRequest() {
+        return signedIn()
+          && request.auth.uid == senderUid
+          && senderUid != recipientUid
+          && request.resource.data.senderUid == senderUid
+          && request.resource.data.recipientUid == recipientUid
+          && request.resource.data.senderName is string
+          && request.resource.data.senderName.size() > 0;
+      }
+      // set() may create a new request or refresh an existing request from same sender.
+      allow create, update: if validFriendRequest();
+      allow get, list, delete: if signedIn() && request.auth.uid == recipientUid;
     }
     // A friendship is created by the recipient while accepting the incoming request.
     match /friendships/{friendshipId} {
