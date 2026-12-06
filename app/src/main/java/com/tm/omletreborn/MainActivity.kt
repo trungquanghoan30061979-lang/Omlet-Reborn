@@ -402,7 +402,11 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
     val uid = me?.uid.orEmpty()
     val myName = me?.email?.substringBefore("@").orEmpty()
     var query by remember { mutableStateOf("") }
-    var result by remember { mutableStateOf<ChatFriend?>(null) }
+    var searchResults by remember { mutableStateOf<List<ChatFriend>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+    var searchError by remember { mutableStateOf("") }
+    var searchSequence by remember { mutableStateOf(0) }
+    val searchPrefix = remember(query) { normalizeUsernameForSearch(query) }
     var friends by remember { mutableStateOf<List<ChatFriend>>(emptyList()) }
     var requests by remember { mutableStateOf<List<ChatFriend>>(emptyList()) }
     var selected by remember { mutableStateOf<ChatFriend?>(null) }
@@ -432,6 +436,41 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
         }
     }
 
+    LaunchedEffect(searchPrefix, uid, signedIn) {
+        val requestId = searchSequence + 1
+        searchSequence = requestId
+        searchResults = emptyList()
+        searchError = ""
+        if (!signedIn || uid.isBlank() || searchPrefix.length < 2) {
+            searching = false
+            return@LaunchedEffect
+        }
+        delay(250)
+        searching = true
+        db.collection("userDirectory")
+            .orderBy("usernameSearch")
+            .startAt(searchPrefix)
+            .endAt(searchPrefix + "\uf8ff")
+            .limit(20)
+            .get()
+            .addOnSuccessListener { snapshot ->
+                if (requestId == searchSequence) {
+                    searchResults = snapshot.documents.mapNotNull { doc ->
+                        val otherUid = doc.getString("uid") ?: return@mapNotNull null
+                        val name = doc.getString("username") ?: return@mapNotNull null
+                        if (otherUid == uid) null else ChatFriend(otherUid, name)
+                    }.distinctBy { it.uid }
+                    searching = false
+                }
+            }
+            .addOnFailureListener { error ->
+                if (requestId == searchSequence) {
+                    searching = false
+                    searchError = "Lỗi tìm kiếm: " + (error.message ?: error.javaClass.simpleName)
+                }
+            }
+    }
+
     DisposableEffect(selected?.uid) {
         val target = selected
         if (target == null) { messages = emptyList(); onDispose { } }
@@ -454,31 +493,85 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
             Text("Chat", color=Color.White, fontSize=26.sp, fontWeight=FontWeight.ExtraBold)
             Text("Tìm người chơi, kết bạn và nhắn tin riêng.", color=Muted, fontSize=12.sp)
             Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                OutlinedTextField(value=query, onValueChange={ query=it.filter { ch -> ch.isLetterOrDigit() || ch=='_' || ch=='.' || ch=='-' }.take(20); result=null }, modifier=Modifier.weight(1f), singleLine=true, label={ Text("Tìm tên người dùng") })
-                Spacer(Modifier.width(8.dp))
-                Button(enabled=query.length>=3, onClick={
-                    db.collection("usernames").document(query.lowercase()).get().addOnSuccessListener { doc ->
-                        val other=doc.getString("uid")
-                        if(other.isNullOrBlank()) info="Không tìm thấy tài khoản."
-                        else if(other==uid) info="Đây là tài khoản của bạn."
-                        else if(friends.any { it.uid==other }) info="Hai bạn đã là bạn bè."
-                        else result=ChatFriend(other,doc.getString("username") ?: query)
-                    }.addOnFailureListener { info="Không tìm kiếm được. Kiểm tra kết nối." }
-                }) { Icon(Icons.Default.Search,null) }
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it.filter { ch -> ch.isLetterOrDigit() || ch == '_' || ch == '.' || ch == '-' || ch == ' ' }.take(24) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("Tìm tên người dùng") },
+                placeholder = { Text("Ví dụ: ti") },
+                leadingIcon = { Icon(Icons.Default.Search, null, tint = Cyan) },
+                shape = RoundedCornerShape(14.dp)
+            )
+            if (searchPrefix.length < 2 && query.isNotBlank()) {
+                Text("Nhập ít nhất 2 ký tự để xem gợi ý.", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
             }
-            result?.let { person ->
-                Row(Modifier.fillMaxWidth().padding(top=8.dp).background(Panel,RoundedCornerShape(12.dp)).padding(10.dp), verticalAlignment=Alignment.CenterVertically) {
-                    Text(person.username,Modifier.weight(1f),color=Color.White,fontWeight=FontWeight.Bold)
-                    Button(onClick={
-                        db.collection("friendRequests").document(person.uid).collection("incoming").document(uid)
-                            .set(mapOf("senderUid" to uid,"senderName" to myName,"recipientUid" to person.uid,"createdAt" to FieldValue.serverTimestamp()))
-                            .addOnSuccessListener { info="Đã gửi lời mời kết bạn."; result=null }
-                            .addOnFailureListener { error ->
-                                info="Lỗi gửi lời mời: ${error.message ?: error.javaClass.simpleName}"
+            if (searching) {
+                LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 7.dp), color = Cyan, trackColor = Panel)
+            }
+            if (searchError.isNotBlank()) Text(searchError, color = Color(0xFFFF8A80), fontSize = 11.sp)
+            if (searchResults.isNotEmpty()) {
+                Text("GỢI Ý TÀI KHOẢN", color = Cyan, fontWeight = FontWeight.Bold, fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 12.dp, bottom = 6.dp))
+                LazyColumn(Modifier.heightIn(max = 220.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    items(searchResults.size) { index ->
+                        val person = searchResults[index]
+                        val alreadyFriend = friends.any { it.uid == person.uid }
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .background(Panel, RoundedCornerShape(13.dp))
+                                .border(1.dp, Color(0xFF183A60), RoundedCornerShape(13.dp))
+                                .padding(horizontal = 11.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(Modifier.size(38.dp).background(Blue.copy(alpha = .20f), CircleShape), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Person, null, tint = Cyan)
                             }
-                    }) { Text("Kết bạn") }
+                            Spacer(Modifier.width(10.dp))
+                            Text(person.username, Modifier.weight(1f), color = Color.White, fontWeight = FontWeight.SemiBold)
+                            if (alreadyFriend) {
+                                Text("Bạn bè", color = Cyan, fontSize = 12.sp)
+                            } else {
+                                Button(
+                                    onClick = {
+                                        val requestRef = db.collection("friendRequests").document(person.uid)
+                                            .collection("incoming").document(uid)
+                                        val notificationRef = db.collection("users").document(person.uid)
+                                            .collection("notifications").document()
+                                        val requestData = mapOf(
+                                            "senderUid" to uid,
+                                            "senderName" to myName,
+                                            "recipientUid" to person.uid,
+                                            "createdAt" to FieldValue.serverTimestamp()
+                                        )
+                                        val notificationData = mapOf(
+                                            "fromUid" to uid,
+                                            "type" to "friend_request",
+                                            "recipientUid" to person.uid,
+                                            "title" to "Lời mời kết bạn mới",
+                                            "body" to "$myName đã gửi lời mời kết bạn.",
+                                            "read" to false,
+                                            "createdAt" to FieldValue.serverTimestamp()
+                                        )
+                                        db.runBatch { batch ->
+                                            batch.set(requestRef, requestData)
+                                            batch.set(notificationRef, notificationData)
+                                        }.addOnSuccessListener {
+                                            info = "Đã gửi lời mời cho " + person.username + "."
+                                        }.addOnFailureListener { error ->
+                                            info = "Lỗi gửi lời mời: " + (error.message ?: error.javaClass.simpleName)
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    shape = RoundedCornerShape(20.dp)
+                                ) { Text("Kết bạn", fontSize = 11.sp) }
+                            }
+                        }
+                    }
                 }
+            } else if (searchPrefix.length >= 2 && !searching && searchError.isBlank()) {
+                Text("Không tìm thấy tài khoản bắt đầu bằng " + query + ".", color = Muted, fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 8.dp))
             }
             if(info.isNotBlank()) Text(info,color=Cyan,fontSize=12.sp,modifier=Modifier.padding(top=6.dp))
             Spacer(Modifier.height(10.dp))
