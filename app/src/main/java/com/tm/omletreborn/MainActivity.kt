@@ -139,8 +139,16 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun OmletApp() {
-    var page by remember { mutableStateOf(if (FirebaseAuth.getInstance().currentUser == null) "login" else "home") }
+fun OmletApp(openNotificationsInitially: Boolean = false) {
+    var page by remember {
+        mutableStateOf(
+            when {
+                openNotificationsInitially -> "notifications"
+                FirebaseAuth.getInstance().currentUser == null -> "login"
+                else -> "home"
+            }
+        )
+    }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
@@ -151,12 +159,47 @@ fun OmletApp() {
     val authReady = firebaseApp != null
     var signedIn by remember { mutableStateOf(false) }
     var userEmail by remember { mutableStateOf("") }
+    var unreadNotifications by remember { mutableStateOf(0) }
+    val currentUid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
 
     LaunchedEffect(authReady) {
         if (authReady) {
             val user = FirebaseAuth.getInstance().currentUser
             signedIn = user != null
-            userEmail = user?.email.orEmpty()
+            userEmail = user?.email?.substringBefore("@").orEmpty()
+        }
+    }
+
+    DisposableEffect(signedIn, currentUid) {
+        if (!signedIn || currentUid.isBlank()) {
+            unreadNotifications = 0
+            onDispose { }
+        } else {
+            var firstSnapshot = true
+            val registration = FirebaseFirestore.getInstance()
+                .collection("users").document(currentUid).collection("notifications")
+                .orderBy("createdAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                .limit(50)
+                .addSnapshotListener { snapshot, error ->
+                    if (error == null && snapshot != null) {
+                        unreadNotifications = snapshot.documents.count { it.getBoolean("read") != true }
+                        if (!firstSnapshot) {
+                            snapshot.documentChanges
+                                .filter { it.type == com.google.firebase.firestore.DocumentChange.Type.ADDED }
+                                .forEach { change ->
+                                    val doc = change.document
+                                    showOmletSystemNotification(
+                                        context,
+                                        doc.getString("title") ?: "Omlet Reborn",
+                                        doc.getString("body") ?: "Bạn có thông báo mới.",
+                                        doc.id.hashCode()
+                                    )
+                                }
+                        }
+                    }
+                    firstSnapshot = false
+                }
+            onDispose { registration.remove() }
         }
     }
 
@@ -169,35 +212,64 @@ fun OmletApp() {
         Surface(Modifier.fillMaxSize(), color = PageBg) {
             Column(Modifier.fillMaxSize()) {
                 Row(
-                    Modifier.fillMaxWidth().background(Navy).padding(horizontal = 18.dp, vertical = 14.dp),
+                    Modifier.fillMaxWidth()
+                        .background(Navy)
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(Modifier.size(44.dp).background(Blue, RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.SportsEsports, null, tint = Color.White)
+                    Box(
+                        Modifier.size(48.dp).background(Blue, RoundedCornerShape(15.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.SportsEsports, null, tint = Color.White, modifier = Modifier.size(27.dp))
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Omlet Reborn", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp)
                         Text("CỘNG ĐỒNG GAME THỦ", color = Cyan, fontSize = 9.sp, letterSpacing = 1.4.sp)
                     }
+                    if (signedIn) {
+                        Box {
+                            IconButton(onClick = { page = "notifications" }) {
+                                Icon(Icons.Default.Notifications, "Thông báo", tint = Color.White, modifier = Modifier.size(25.dp))
+                            }
+                            if (unreadNotifications > 0) {
+                                Box(
+                                    Modifier.align(Alignment.TopEnd)
+                                        .padding(top = 3.dp, end = 2.dp)
+                                        .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
+                                        .background(Color(0xFFE9475B), CircleShape)
+                                        .padding(horizontal = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        if (unreadNotifications > 99) "99+" else unreadNotifications.toString(),
+                                        color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
                     IconButton(onClick = { page = "profile" }) {
-                        Icon(Icons.Default.AccountCircle, "Tài khoản", tint = Color.White)
+                        Icon(Icons.Default.AccountCircle, "Tài khoản", tint = Color.White, modifier = Modifier.size(28.dp))
                     }
                 }
+
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     when (page) {
                         "login" -> AuthPage(
                             email, { email = it }, password, { password = it }, message,
                             authReady, { message = it },
-                            { authenticatedEmail ->
+                            { authenticatedName ->
                                 signedIn = true
-                                userEmail = authenticatedEmail
+                                userEmail = authenticatedName
                                 message = ""
                                 page = "home"
                             }
                         )
                         "rooms" -> RoomsPage(signedIn, userEmail, { page = "login" })
                         "chat" -> ChatPage(signedIn, { page = "login" })
+                        "notifications" -> NotificationsPage(signedIn, { page = "login" }, { page = "chat" })
                         "profile" -> ProfilePage(signedIn, userEmail, authReady,
                             { page = "login" }, {
                                 if (authReady) FirebaseAuth.getInstance().signOut()
@@ -208,31 +280,65 @@ fun OmletApp() {
                         else -> HomePage({ page = "rooms" })
                     }
                 }
-                NavigationBar(containerColor = Navy, contentColor = Color.White) {
-                    listOf("home", "rooms", "chat", "profile").forEach { item ->
-                        NavigationBarItem(
-                            selected = page == item || (page == "login" && item == "profile"),
-                            onClick = { page = item },
-                            icon = {
-                                Icon(when (item) {
-                                    "home" -> Icons.Default.Home
-                                    "rooms" -> Icons.Default.Groups
-                                    "chat" -> Icons.Default.Chat
-                                    else -> Icons.Default.Person
-                                }, null)
-                            },
-                            label = { Text(when (item) {
-                                "home" -> "Trang chủ"
-                                "rooms" -> "Phòng chơi"
-                                "chat" -> "Chat"
-                                else -> "Tài khoản"
-                            }) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = Cyan, selectedTextColor = Cyan,
-                                indicatorColor = Blue.copy(alpha = .20f),
-                                unselectedIconColor = Muted, unselectedTextColor = Muted
+
+                Row(
+                    Modifier.fillMaxWidth()
+                        .background(Navy)
+                        .border(width = 1.dp, color = Color(0xFF132B4A))
+                        .padding(horizontal = 6.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    val navItems = listOf("home", "rooms", "chat", "profile")
+                    navItems.forEach { item ->
+                        val selected = page == item || (page == "login" && item == "profile")
+                        Column(
+                            Modifier.weight(1f)
+                                .clickable { page = item }
+                                .padding(horizontal = 3.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Box(
+                                Modifier.fillMaxWidth()
+                                    .padding(horizontal = 7.dp)
+                                    .height(42.dp)
+                                    .background(
+                                        if (selected) Brush.horizontalGradient(
+                                            listOf(Color(0xFF0B2B4B), Color(0xFF123D66), Color(0xFF0B2B4B))
+                                        ) else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)),
+                                        RoundedCornerShape(24.dp)
+                                    )
+                                    .then(
+                                        if (selected) Modifier.border(1.dp, Cyan.copy(alpha = .55f), RoundedCornerShape(24.dp))
+                                        else Modifier
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    when (item) {
+                                        "home" -> Icons.Default.Home
+                                        "rooms" -> Icons.Default.Groups
+                                        "chat" -> Icons.Default.Chat
+                                        else -> Icons.Default.Person
+                                    },
+                                    null,
+                                    tint = if (selected) Cyan else Muted,
+                                    modifier = Modifier.size(25.dp)
+                                )
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                when (item) {
+                                    "home" -> "Trang chủ"
+                                    "rooms" -> "Phòng chơi"
+                                    "chat" -> "Chat"
+                                    else -> "Tài khoản"
+                                },
+                                color = if (selected) Cyan else Muted,
+                                fontSize = 11.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
                             )
-                        )
+                        }
                     }
                 }
             }
