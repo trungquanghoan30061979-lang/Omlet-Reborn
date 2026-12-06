@@ -231,4 +231,3 @@ service cloud.firestore {
     }
   }
 }
-  }
