@@ -2,10 +2,23 @@ package com.tm.omletreborn
 
 import android.os.Bundle
 import android.app.AppOpsManager
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -23,12 +36,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
+import java.text.Normalizer
+import java.util.Locale
+import kotlinx.coroutines.delay
 
 private val Navy = Color(0xFF071426)
 private val Panel = Color(0xFF10233D)
@@ -37,10 +55,76 @@ private val Cyan = Color(0xFF36C5F0)
 private val Muted = Color(0xFFA9B9CC)
 private val PageBg = Color(0xFF050D19)
 
+
+private const val OMLET_NOTIFICATION_CHANNEL = "omlet_updates"
+
+private fun normalizeUsernameForSearch(value: String): String {
+    val lower = value.lowercase(Locale.ROOT).replace('đ', 'd')
+    return Normalizer.normalize(lower, Normalizer.Form.NFD)
+        .replace(Regex("\\p{Mn}+"), "")
+        .trim()
+}
+
+private fun detectMinecraftVersion(context: Context): String {
+    return try {
+        @Suppress("DEPRECATION")
+        val info = if (Build.VERSION.SDK_INT >= 33) {
+            context.packageManager.getPackageInfo(
+                "com.mojang.minecraftpe",
+                PackageManager.PackageInfoFlags.of(0)
+            )
+        } else {
+            context.packageManager.getPackageInfo("com.mojang.minecraftpe", 0)
+        }
+        info.versionName?.takeIf { it.isNotBlank() } ?: "Đã cài (không rõ phiên bản)"
+    } catch (_: PackageManager.NameNotFoundException) {
+        "Chưa cài Minecraft PE"
+    } catch (_: Exception) {
+        "Không đọc được phiên bản"
+    }
+}
+
+private fun showOmletSystemNotification(context: Context, title: String, body: String, notificationId: Int) {
+    if (Build.VERSION.SDK_INT >= 33 &&
+        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+    ) return
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    if (Build.VERSION.SDK_INT >= 26) {
+        manager.createNotificationChannel(
+            NotificationChannel(OMLET_NOTIFICATION_CHANNEL, "Thông báo Omlet Reborn", NotificationManager.IMPORTANCE_DEFAULT)
+                .apply { description = "Lời mời kết bạn và tin nhắn mới" }
+        )
+    }
+    val openApp = Intent(context, MainActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        putExtra("open_notifications", true)
+    }
+    val pending = PendingIntent.getActivity(
+        context, notificationId, openApp,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+    val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, OMLET_NOTIFICATION_CHANNEL)
+        else Notification.Builder(context)
+    manager.notify(
+        notificationId,
+        builder.setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
+    )
+}
+
 class MainActivity : ComponentActivity() {
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { OmletApp() }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        setContent { OmletApp(openNotificationsInitially = intent.getBooleanExtra("open_notifications", false)) }
     }
 
     override fun onResume() {
