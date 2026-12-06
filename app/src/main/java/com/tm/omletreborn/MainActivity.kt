@@ -1200,6 +1200,13 @@ private fun AuthPage(
                         } else {
                             val usernameRef = db.collection("usernames").document(key)
                             val userRef = db.collection("users").document(uid)
+                            val directoryRef = db.collection("userDirectory").document(key)
+                            val directoryData = mapOf(
+                                "uid" to uid,
+                                "username" to chosenName,
+                                "usernameSearch" to normalizeUsernameForSearch(chosenName),
+                                "createdAt" to FieldValue.serverTimestamp()
+                            )
                             db.runTransaction { transaction ->
                                 val existing = transaction.get(usernameRef)
                                 if (existing.exists()) throw IllegalStateException("Tên đăng nhập này đã được sử dụng.")
@@ -1212,8 +1219,10 @@ private fun AuthPage(
                                 transaction.set(userRef, mapOf(
                                     "uid" to uid,
                                     "username" to chosenName,
+                                    "bio" to "",
                                     "createdAt" to FieldValue.serverTimestamp()
                                 ))
+                                transaction.set(directoryRef, directoryData)
                             }.addOnSuccessListener {
                                 busy = false
                                 onAuthenticated(chosenName)
@@ -1235,8 +1244,24 @@ private fun AuthPage(
                             } else {
                                 auth.signInWithEmailAndPassword(savedAuthEmail, password)
                                     .addOnSuccessListener {
-                                        busy = false
-                                        onAuthenticated(document.getString("username") ?: chosenName)
+                                        val actualUid = auth.currentUser?.uid
+                                        val profileName = document.getString("username") ?: chosenName
+                                        if (actualUid.isNullOrBlank()) {
+                                            busy = false
+                                            onAuthenticated(profileName)
+                                        } else {
+                                            db.collection("userDirectory").document(key).set(
+                                                mapOf(
+                                                    "uid" to actualUid,
+                                                    "username" to profileName,
+                                                    "usernameSearch" to normalizeUsernameForSearch(profileName)
+                                                ),
+                                                com.google.firebase.firestore.SetOptions.merge()
+                                            ).addOnCompleteListener {
+                                                busy = false
+                                                onAuthenticated(profileName)
+                                            }
+                                        }
                                     }
                                     .addOnFailureListener { showError(it) }
                             }
