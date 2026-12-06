@@ -56,24 +56,51 @@ service cloud.firestore {
         allow delete: if signedIn() && request.auth.uid == uid;
       }
       match /notifications/{notificationId} {
+        // Only the owner can read, mark as read, or delete their notifications.
         allow get, list: if signedIn() && request.auth.uid == uid;
+
+        // Notifications are created by the other participant, never by the recipient.
         allow create: if signedIn()
           && request.auth.uid != uid
           && request.resource.data.fromUid == request.auth.uid
           && request.resource.data.title is string
+          && request.resource.data.title.size() > 0
+          && request.resource.data.title.size() <= 100
           && request.resource.data.body is string
+          && request.resource.data.body.size() <= 500
           && request.resource.data.read == false
+          && request.resource.data.createdAt == request.time
           && (
+            // A friend-request notification must be paired with the incoming request
+            // in the same batch, so clients cannot create fake request alerts.
             (request.resource.data.type == 'friend_request'
-              && request.resource.data.recipientUid == uid)
+              && request.resource.data.recipientUid == uid
+              && existsAfter(/databases/$(database)/documents/friendRequests/$(uid)/incoming/$(request.auth.uid))
+              && getAfter(/databases/$(database)/documents/friendRequests/$(uid)/incoming/$(request.auth.uid)).data.senderUid == request.auth.uid
+              && getAfter(/databases/$(database)/documents/friendRequests/$(uid)/incoming/$(request.auth.uid)).data.recipientUid == uid)
             ||
-            (request.resource.data.type in ['friend_accepted', 'message']
+            // Acceptance alerts must refer to a friendship containing both users.
+            (request.resource.data.type == 'friend_accepted'
               && request.resource.data.friendshipId is string
               && existsAfter(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId))
               && getAfter(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId)).data.memberUids is list
               && request.auth.uid in getAfter(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId)).data.memberUids
               && uid in getAfter(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId)).data.memberUids)
+            ||
+            // Message alerts are allowed only between users who are friends
+            // and are members of the referenced conversation.
+            (request.resource.data.type == 'message'
+              && request.resource.data.friendshipId is string
+              && exists(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId))
+              && get(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId)).data.memberUids is list
+              && request.auth.uid in get(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId)).data.memberUids
+              && uid in get(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId)).data.memberUids
+              && exists(/databases/$(database)/documents/conversations/$(request.resource.data.friendshipId))
+              && request.auth.uid in get(/databases/$(database)/documents/conversations/$(request.resource.data.friendshipId)).data.memberUids
+              && uid in get(/databases/$(database)/documents/conversations/$(request.resource.data.friendshipId)).data.memberUids)
           );
+
+        // A recipient may change only the read flag on their own notification.
         allow update: if signedIn()
           && request.auth.uid == uid
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
