@@ -1307,39 +1307,245 @@ private fun ProfilePage(
     signedIn: Boolean, userEmail: String, authReady: Boolean,
     onLogin: () -> Unit, onSignOut: () -> Unit
 ) {
-    Column(
-        Modifier.fillMaxSize().background(PageBg).padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Box(Modifier.size(84.dp).background(Blue.copy(alpha = .20f), CircleShape), contentAlignment = Alignment.Center) {
-            Icon(Icons.Default.Person, null, tint = Cyan, modifier = Modifier.size(42.dp))
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val uid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+    val db = remember { FirebaseFirestore.getInstance() }
+    val minecraftVersion = remember(context) { detectMinecraftVersion(context) }
+    var displayName by remember(uid, userEmail) { mutableStateOf(userEmail.ifBlank { "Người chơi" }) }
+    var bio by remember(uid) { mutableStateOf("") }
+    var editBio by remember { mutableStateOf(false) }
+    var editValue by remember { mutableStateOf("") }
+    var showSettings by remember { mutableStateOf(false) }
+    var profileTab by remember { mutableStateOf(0) }
+    var profileMessage by remember { mutableStateOf("") }
+
+    LaunchedEffect(uid, signedIn) {
+        if (signedIn && uid.isNotBlank()) {
+            db.collection("users").document(uid).get()
+                .addOnSuccessListener { doc ->
+                    displayName = doc.getString("username") ?: displayName
+                    bio = doc.getString("bio").orEmpty()
+                }
         }
-        Spacer(Modifier.height(16.dp))
-        Text(if (signedIn) userEmail else "Tài khoản của bạn", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Text(if (signedIn) "Đã đăng nhập" else "Đăng nhập để sử dụng tài khoản.", color = Muted)
-        Spacer(Modifier.height(20.dp))
-        val context = androidx.compose.ui.platform.LocalContext.current
-        Button(onClick = {
-            if (!android.provider.Settings.canDrawOverlays(context)) {
-                context.startActivity(android.content.Intent(
-                    android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    android.net.Uri.parse("package:${context.packageName}")
-                ))
-            } else {
-                val serviceIntent = android.content.Intent(context, ChatBubbleService::class.java)
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) context.startForegroundService(serviceIntent)
-                else context.startService(serviceIntent)
-                android.widget.Toast.makeText(context, "Bong bóng Omlet đã bật và sẽ luôn hiển thị khi chuyển ứng dụng.", android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    Column(
+        Modifier.fillMaxSize().background(PageBg)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { editValue = bio; editBio = true }) {
+                Icon(Icons.Default.Edit, "Chỉnh sửa hồ sơ", tint = Color.White)
             }
-        }, modifier = Modifier.fillMaxWidth()) { Text("Bật bong bóng chat nổi") }
-        Text(
-            "Cấp quyền hiển thị trên ứng dụng khác một lần. Bong bóng sẽ tiếp tục hiện khi rời Minecraft; kéo bong bóng xuống dấu × ở cuối màn hình để ẩn. Mở lại Omlet để bật lại.",
-            color = Muted, fontSize = 11.sp, lineHeight = 16.sp
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = { showSettings = true }) {
+                Icon(Icons.Default.Menu, "Công cụ và cài đặt", tint = Color.White)
+            }
+        }
+        if (!signedIn) {
+            Spacer(Modifier.height(32.dp))
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        Modifier.size(104.dp).background(Color(0xFF163653), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Person, null, tint = Color(0xFF9FC9DB), modifier = Modifier.size(68.dp))
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Text("Tài khoản của bạn", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text("Đăng nhập để xem hồ sơ và phiên bản Minecraft.", color = Muted, fontSize = 13.sp)
+                    Spacer(Modifier.height(18.dp))
+                    Button(onClick = onLogin) { Text("Đăng nhập / Đăng ký") }
+                }
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(displayName, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("@" + normalizeUsernameForSearch(displayName), color = Muted, fontSize = 13.sp)
+                }
+                Box(
+                    Modifier.size(100.dp)
+                        .background(
+                            Brush.linearGradient(listOf(Color(0xFF183E58), Color(0xFF345D74))),
+                            CircleShape
+                        )
+                        .border(1.dp, Color(0xFF8CBBCB), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Person, null, tint = Color(0xFFD7E5EA), modifier = Modifier.size(70.dp))
+                }
+            }
+            Spacer(Modifier.height(18.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+                listOf("Đã follow", "Follower", "Thích").forEach { label ->
+                    Column {
+                        Text("0", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text(label, color = Muted, fontSize = 11.sp)
+                    }
+                }
+            }
+            Spacer(Modifier.height(18.dp))
+            Row(
+                Modifier.fillMaxWidth()
+                    .background(Color(0xFF202C3B), RoundedCornerShape(24.dp))
+                    .clickable { editValue = bio; editBio = true }
+                    .padding(horizontal = 13.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.Add, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    if (bio.isBlank()) "Thêm tiểu sử" else bio,
+                    color = if (bio.isBlank()) Color.White else Color(0xFFDCE7F1),
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    modifier = Modifier.weight(1f)
+                )
+                Text("Sửa", color = Cyan, fontSize = 11.sp)
+            }
+            Spacer(Modifier.height(9.dp))
+            Row(
+                Modifier.align(Alignment.Start)
+                    .background(Color(0xFF202C3B), RoundedCornerShape(22.dp))
+                    .padding(horizontal = 13.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.Settings, null, tint = Muted, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(7.dp))
+                Text("Phiên bản: $minecraftVersion", color = Color.White, fontSize = 12.sp)
+            }
+            Spacer(Modifier.height(18.dp))
+            Row(
+                Modifier.fillMaxWidth().border(width = 1.dp, color = Color(0xFF182C43)),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                val icons = listOf(Icons.Default.GridView, Icons.Default.Lock, Icons.Default.BookmarkBorder, Icons.Default.FavoriteBorder)
+                icons.forEachIndexed { index, icon ->
+                    Column(
+                        Modifier.weight(1f).clickable { profileTab = index }.padding(vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(icon, null, tint = if (profileTab == index) Color.White else Muted, modifier = Modifier.size(23.dp))
+                        Spacer(Modifier.height(5.dp))
+                        Box(
+                            Modifier.width(30.dp).height(2.dp)
+                                .background(if (profileTab == index) Cyan else Color.Transparent, RoundedCornerShape(2.dp))
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(34.dp))
+            Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        when (profileTab) {
+                            1 -> Icons.Default.Lock
+                            2 -> Icons.Default.BookmarkBorder
+                            3 -> Icons.Default.FavoriteBorder
+                            else -> Icons.Default.PermMedia
+                        },
+                        null, tint = Muted.copy(alpha = .75f), modifier = Modifier.size(55.dp)
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        when (profileTab) {
+                            1 -> "Nội dung riêng tư"
+                            2 -> "Chưa có nội dung đã lưu"
+                            3 -> "Chưa có nội dung yêu thích"
+                            else -> "Chia sẻ video hoài niệm"
+                        },
+                        color = Color(0xFFDDE6F0), fontSize = 15.sp
+                    )
+                    Spacer(Modifier.height(13.dp))
+                    Button(
+                        onClick = {
+                            android.widget.Toast.makeText(context, "Tính năng tải video sẽ được bổ sung sau.", android.widget.Toast.LENGTH_SHORT).show()
+                        },
+                        shape = RoundedCornerShape(24.dp)
+                    ) { Text("Tải lên") }
+                }
+            }
+            if (profileMessage.isNotBlank()) Text(profileMessage, color = Cyan, fontSize = 12.sp)
+        }
+    }
+
+    if (editBio) {
+        AlertDialog(
+            onDismissRequest = { editBio = false },
+            title = { Text("Tiểu sử") },
+            text = {
+                OutlinedTextField(
+                    value = editValue,
+                    onValueChange = { editValue = it.take(120) },
+                    label = { Text("Giới thiệu về bạn") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (signedIn && uid.isNotBlank()) {
+                        db.collection("users").document(uid).update("bio", editValue.trim())
+                            .addOnSuccessListener {
+                                bio = editValue.trim()
+                                profileMessage = "Đã cập nhật tiểu sử."
+                            }
+                            .addOnFailureListener { profileMessage = "Không lưu được tiểu sử: " + (it.message ?: "lỗi không rõ") }
+                    }
+                    editBio = false
+                }) { Text("Lưu") }
+            },
+            dismissButton = { TextButton(onClick = { editBio = false }) { Text("Hủy") } }
         )
-        Spacer(Modifier.height(8.dp))
-        if (signedIn) Button(onClick = onSignOut) { Text("Đăng xuất") }
-        else Button(onClick = onLogin) { Text("Đăng nhập / Đăng ký") }
-        if (!authReady) Text("Dịch vụ tài khoản cần được cấu hình Firebase.", color = Muted, fontSize = 11.sp)
+    }
+
+    if (showSettings) {
+        AlertDialog(
+            onDismissRequest = { showSettings = false },
+            title = { Text("Công cụ") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("CÀI ĐẶT CHUNG", color = Cyan, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("Minecraft: $minecraftVersion", color = Color.White, fontSize = 13.sp)
+                    Text("Phiên bản được đọc tự động từ Minecraft PE đã cài trên thiết bị.", color = Muted, fontSize = 11.sp)
+                    OutlinedButton(
+                        onClick = {
+                            showSettings = false
+                            if (!android.provider.Settings.canDrawOverlays(context)) {
+                                context.startActivity(Intent(
+                                    android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    android.net.Uri.parse("package:\${context.packageName}")
+                                ))
+                            } else {
+                                val serviceIntent = Intent(context, ChatBubbleService::class.java)
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(serviceIntent)
+                                else context.startService(serviceIntent)
+                                android.widget.Toast.makeText(context, "Đã bật bong bóng Omlet.", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Bật bong bóng chat nổi") }
+                    if (signedIn) {
+                        OutlinedButton(onClick = {
+                            showSettings = false
+                            onSignOut()
+                        }, modifier = Modifier.fillMaxWidth()) { Text("Đăng xuất") }
+                    } else {
+                        Button(onClick = {
+                            showSettings = false
+                            onLogin()
+                        }, modifier = Modifier.fillMaxWidth()) { Text("Đăng nhập / Đăng ký") }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showSettings = false }) { Text("Đóng") } }
+        )
+    }
+
+    if (!authReady) {
+        Text("Firebase chưa sẵn sàng: kiểm tra app/google-services.json.", color = Muted, fontSize = 11.sp)
     }
 }
+
