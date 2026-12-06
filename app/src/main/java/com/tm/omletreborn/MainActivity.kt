@@ -864,7 +864,12 @@ private fun RoomsPage(signedIn: Boolean, userEmail: String, onLogin: () -> Unit)
             Button(
                 enabled = pendingRoomId == null,
                 onClick = { if (signedIn) showCreate = true else onLogin() },
-                shape = RoundedCornerShape(13.dp)
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF20B8F5),
+                    contentColor = Color(0xFF06172E)
+                ),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 8.dp, pressedElevation = 2.dp)
             ) {
                 Icon(Icons.Default.Add, null)
                 Spacer(Modifier.width(5.dp))
@@ -883,19 +888,40 @@ private fun RoomsPage(signedIn: Boolean, userEmail: String, onLogin: () -> Unit)
             when {
                 loading -> CircularProgressIndicator(color = Cyan, modifier = Modifier.align(Alignment.CenterHorizontally))
                 rooms.isEmpty() -> Column(
-                    Modifier.fillMaxWidth().padding(top = 42.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                    Modifier.fillMaxWidth().weight(1f)
+                        .padding(top = 18.dp)
+                        .background(
+                            Brush.verticalGradient(listOf(Color(0xFF08182A), Color(0xFF06243B), Color(0xFF071426))),
+                            RoundedCornerShape(22.dp)
+                        )
+                        .padding(horizontal = 16.dp, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    Icon(Icons.Default.MeetingRoom, null, tint = Muted, modifier = Modifier.size(48.dp))
-                    Spacer(Modifier.height(10.dp))
-                    Text("Chưa có phòng nào đang mở", color = Color.White, fontWeight = FontWeight.Bold)
+                    Box(
+                        Modifier.size(190.dp)
+                            .background(
+                                Brush.radialGradient(listOf(Color(0x5534E9F4), Color.Transparent)),
+                                CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.MeetingRoom, null, tint = Color(0xFF36D8F0), modifier = Modifier.size(108.dp))
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text("Chưa có phòng nào đang mở", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                     Text("Hãy tạo phòng đầu tiên và mời bạn bè nhé.", color = Muted, fontSize = 12.sp)
                 }
                 else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(rooms.size) { index ->
                         val room = rooms[index]
                         val joined = user?.uid?.let { it in room.members } == true
-                        Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp)).padding(16.dp)) {
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .background(Panel, RoundedCornerShape(18.dp))
+                                .border(1.dp, Color(0xFF193B60), RoundedCornerShape(18.dp))
+                                .padding(16.dp)
+                        ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.SportsEsports, null, tint = Cyan)
                                 Spacer(Modifier.width(8.dp))
