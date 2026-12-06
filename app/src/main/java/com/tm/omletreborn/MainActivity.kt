@@ -664,6 +664,96 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
     }
 }
 
+
+@Composable
+private fun NotificationsPage(signedIn: Boolean, onLogin: () -> Unit, onOpenChat: () -> Unit) {
+    val uid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+    var notifications by remember(uid) { mutableStateOf<List<com.google.firebase.firestore.DocumentSnapshot>>(emptyList()) }
+    var loading by remember(uid) { mutableStateOf(true) }
+    var error by remember(uid) { mutableStateOf("") }
+
+    DisposableEffect(uid, signedIn) {
+        if (!signedIn || uid.isBlank()) {
+            loading = false
+            onDispose { }
+        } else {
+            val registration = FirebaseFirestore.getInstance()
+                .collection("users").document(uid).collection("notifications")
+                .orderBy("createdAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                .limit(60)
+                .addSnapshotListener { snap, e ->
+                    if (e != null) error = e.message ?: "Không tải được thông báo."
+                    else {
+                        notifications = snap?.documents.orEmpty()
+                        loading = false
+                    }
+                }
+            onDispose { registration.remove() }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(PageBg).padding(16.dp)) {
+        Text("Thông báo", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+        Text("Nhận thông báo về lời mời kết bạn, tin nhắn và thông tin mới nhất trên app.", color = Muted, fontSize = 13.sp)
+        Spacer(Modifier.height(14.dp))
+        if (!signedIn) {
+            FeatureCard(Icons.Default.Lock, "Đăng nhập để nhận thông báo", "Lời mời và tin nhắn sẽ được lưu theo tài khoản.", Blue)
+            Button(onClick = onLogin, modifier = Modifier.fillMaxWidth()) { Text("Đăng nhập / Đăng ký") }
+        } else if (loading) {
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = Cyan)
+            }
+        } else if (notifications.isEmpty()) {
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Default.NotificationsNone, null, tint = Muted, modifier = Modifier.size(58.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Text("Chưa có thông báo mới", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Lời mời kết bạn và tin nhắn mới sẽ xuất hiện ở đây.",
+                        color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center
+                    )
+                }
+            }
+        } else {
+            if (error.isNotBlank()) Text(error, color = Color(0xFFFF8A80), fontSize = 12.sp)
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(notifications.size) { index ->
+                    val doc = notifications[index]
+                    val read = doc.getBoolean("read") == true
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .background(Panel, RoundedCornerShape(14.dp))
+                            .border(1.dp, if (read) Color(0xFF18304D) else Cyan.copy(alpha = .55f), RoundedCornerShape(14.dp))
+                            .clickable {
+                                if (!read) doc.reference.update("read", true)
+                                onOpenChat()
+                            }
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            when (doc.getString("type")) {
+                                "friend_request", "friend_accepted" -> Icons.Default.GroupAdd
+                                "message" -> Icons.Default.ChatBubble
+                                else -> Icons.Default.Notifications
+                            },
+                            null, tint = if (read) Muted else Cyan, modifier = Modifier.size(28.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(doc.getString("title") ?: "Thông báo Omlet", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text(doc.getString("body") ?: "", color = Muted, fontSize = 12.sp)
+                            Text(if (read) "Đã xem" else "Mới", color = if (read) Muted else Cyan, fontSize = 10.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+
 @Composable
 private fun FeatureCard(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, detail: String, tint: Color) {
     Row(
