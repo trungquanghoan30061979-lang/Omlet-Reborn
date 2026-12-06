@@ -1,6 +1,8 @@
 package com.tm.omletreborn
 
 import android.app.*
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -205,20 +207,30 @@ class ChatBubbleService : Service() {
         }
         fun renderNav(which:Int) {
             nav.removeAllViews()
+            val iconSize=if(wide) dp(58) else dp(44)
             nav.addView(navIcon(R.drawable.world_art,which==0){selectTab(0)},
-                LinearLayout.LayoutParams(dp(58),dp(58)).apply { rightMargin=dp(8) })
+                LinearLayout.LayoutParams(iconSize,iconSize).apply { rightMargin=dp(6) })
             nav.addView(navIcon(R.drawable.chat_tab_icon,which==1){selectTab(1)},
-                LinearLayout.LayoutParams(dp(58),dp(58)).apply { rightMargin=dp(8) })
+                LinearLayout.LayoutParams(iconSize,iconSize).apply { rightMargin=dp(6) })
             nav.addView(navIcon(R.drawable.create_map_tab_icon,which==2){selectTab(2)},
-                LinearLayout.LayoutParams(dp(58),dp(58)).apply { rightMargin=dp(8) })
-            nav.addView(TextView(this).apply {
-                text="X"; textSize=28f; gravity=Gravity.CENTER
-                typeface=Typeface.DEFAULT_BOLD; setTextColor(Color.rgb(45,112,205))
+                LinearLayout.LayoutParams(iconSize,iconSize).apply { rightMargin=dp(6) })
+            val closeButton=TextView(this).apply {
+                text="×"; textSize=27f; gravity=Gravity.CENTER
+                typeface=Typeface.DEFAULT_BOLD; setTextColor(Color.rgb(205,216,230))
+                alpha=.78f
                 background=GradientDrawable().apply {
-                    setColor(Color.rgb(215,229,248)); cornerRadius=dp(13).toFloat()
+                    setColor(Color.argb(105,125,139,158))
+                    cornerRadius=dp(13).toFloat()
+                    setStroke(dp(1),Color.argb(95,210,225,245))
                 }
                 setOnClickListener { closePanel() }
-            },LinearLayout.LayoutParams(dp(40),dp(40)))
+            }
+            nav.addView(closeButton,LinearLayout.LayoutParams(dp(40),dp(40)))
+            ObjectAnimator.ofFloat(closeButton,"translationY",0f,-dp(5).toFloat(),0f).apply {
+                duration=1500L
+                repeatCount=ValueAnimator.INFINITE
+                start()
+            }
         }
         selectTab = { which ->
             worldPage.visibility=if(which==0) View.VISIBLE else View.GONE
@@ -233,7 +245,7 @@ class ChatBubbleService : Service() {
         root.addView(header,LinearLayout.LayoutParams(-1,dp(72)))
 
         val body=LinearLayout(this).apply {
-            orientation=LinearLayout.HORIZONTAL
+            orientation=if(wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
             setPadding(0,dp(10),0,0)
         }
         val hero=FrameLayout(this).apply {
@@ -253,7 +265,11 @@ class ChatBubbleService : Service() {
             setPadding(dp(18),0,dp(12),dp(10))
             setShadowLayer(dp(4).toFloat(),0f,dp(2).toFloat(),Color.BLACK)
         },FrameLayout.LayoutParams(-1,dp(62),Gravity.BOTTOM))
-        body.addView(hero,LinearLayout.LayoutParams(0,-1,0.59f).apply { rightMargin=dp(12) })
+        body.addView(
+            hero,
+            if(wide) LinearLayout.LayoutParams(0,-1,0.59f).apply { rightMargin=dp(12) }
+            else LinearLayout.LayoutParams(-1,0,0.29f).apply { bottomMargin=dp(8) }
+        )
         right.addView(title,LinearLayout.LayoutParams(-1,dp(46)))
         status=label("Đang tải map từ máy chủ…")
         worldPage.addView(status)
@@ -342,7 +358,11 @@ class ChatBubbleService : Service() {
         content.addView(chatPage,FrameLayout.LayoutParams(-1,-1))
         content.addView(mapPage,FrameLayout.LayoutParams(-1,-1))
         right.addView(content,LinearLayout.LayoutParams(-1,0,1f))
-        body.addView(right,LinearLayout.LayoutParams(0,-1,0.41f))
+        body.addView(
+            right,
+            if(wide) LinearLayout.LayoutParams(0,-1,0.41f)
+            else LinearLayout.LayoutParams(-1,0,0.71f)
+        )
         root.addView(body,LinearLayout.LayoutParams(-1,0,1f))
         panel=root
         bubble?.visibility=View.GONE
@@ -381,7 +401,7 @@ class ChatBubbleService : Service() {
             }
             status?.text=if(own.isNotEmpty()) "MAP CỦA BẠN • ${own.count { it.getBoolean("isLive")==true }} map đang mở" else "MAP ĐANG ONLINE • ${docs.size}"
             val shown=if(own.isNotEmpty()) own else docs
-            if(shown.isEmpty()) box.addView(label("Chưa có map thật nào đang mở."))
+            if(shown.isEmpty()) box.addView(label("Chưa có map thật nào đang mở. Tạo map trong ứng dụng rồi bật trạng thái online nhé."))
             shown.forEach { d ->
                 val n=d.getString("name") ?: "Map Minecraft"
                 val count=(d.get("members") as? List<*>)?.filterIsInstance<String>()?.distinct()?.size ?: 1
@@ -482,7 +502,24 @@ class ChatBubbleService : Service() {
         filtered.forEach { doc ->
             val uid=doc.getString("senderUid").orEmpty()
             val name=doc.getString("senderName") ?: roomMemberNames[uid] ?: "Người chơi"
-            box.addView(label("$name: ${doc.getString("text") ?: ""}"))
+            val mine=uid==FirebaseAuth.getInstance().currentUser?.uid
+            val bubble=TextView(this).apply {
+                text=(if(mine) "" else "$name\n")+(doc.getString("text") ?: "")
+                textSize=13f; typeface=Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+                setPadding(dp(13),dp(10),dp(13),dp(10))
+                background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                    if(mine) intArrayOf(Color.rgb(12,190,215),Color.rgb(8,112,190))
+                    else intArrayOf(Color.rgb(18,38,60),Color.rgb(27,59,78))).apply {
+                    cornerRadius=dp(19).toFloat()
+                }
+            }
+            box.addView(bubble,LinearLayout.LayoutParams(-2,-2).apply {
+                bottomMargin=dp(7)
+                gravity=if(mine) Gravity.RIGHT else Gravity.LEFT
+                leftMargin=if(mine) dp(35) else 0
+                rightMargin=if(mine) 0 else dp(35)
+            })
         }
     }
 
