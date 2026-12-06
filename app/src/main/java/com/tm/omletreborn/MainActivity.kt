@@ -584,12 +584,23 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
                             val ids=listOf(uid,person.uid).sorted()
                             val edge=db.collection("friendships").document(ids.joinToString("_"))
                             val request=db.collection("friendRequests").document(uid).collection("incoming").document(person.uid)
+                            val friendshipId = ids.joinToString("_")
                             val myFriendRef=db.collection("users").document(uid).collection("friends").document(person.uid)
                             val theirFriendRef=db.collection("users").document(person.uid).collection("friends").document(uid)
+                            val acceptedNotice=db.collection("users").document(person.uid).collection("notifications").document()
                             db.runBatch { batch ->
                                 batch.set(edge,mapOf("memberUids" to ids,"memberNames" to mapOf(uid to myName,person.uid to person.username),"senderUid" to person.uid,"recipientUid" to uid,"createdAt" to FieldValue.serverTimestamp()))
-                                batch.set(myFriendRef,mapOf("friendUid" to person.uid,"username" to person.username,"friendshipId" to ids.joinToString("_"),"createdAt" to FieldValue.serverTimestamp()))
-                                batch.set(theirFriendRef,mapOf("friendUid" to uid,"username" to myName,"friendshipId" to ids.joinToString("_"),"createdAt" to FieldValue.serverTimestamp()))
+                                batch.set(myFriendRef,mapOf("friendUid" to person.uid,"username" to person.username,"friendshipId" to friendshipId,"createdAt" to FieldValue.serverTimestamp()))
+                                batch.set(theirFriendRef,mapOf("friendUid" to uid,"username" to myName,"friendshipId" to friendshipId,"createdAt" to FieldValue.serverTimestamp()))
+                                batch.set(acceptedNotice,mapOf(
+                                    "fromUid" to uid,
+                                    "type" to "friend_accepted",
+                                    "friendshipId" to friendshipId,
+                                    "title" to "Lời mời kết bạn được chấp nhận",
+                                    "body" to "$myName đã chấp nhận lời mời kết bạn.",
+                                    "read" to false,
+                                    "createdAt" to FieldValue.serverTimestamp()
+                                ))
                                 batch.delete(request)
                             }.addOnSuccessListener {
                                 info="Đã kết bạn với ${person.username}."
@@ -631,10 +642,22 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
                     val cid=listOf(uid,person.uid).sorted().joinToString("_")
                     val convo=db.collection("conversations").document(cid)
                     val ids=listOf(uid,person.uid).sorted()
+                    val textToSend=draft.trim()
                     convo.set(mapOf("memberUids" to ids,"memberNames" to mapOf(uid to myName,person.uid to person.username)),com.google.firebase.firestore.SetOptions.merge())
-                        .continueWithTask { convo.collection("messages").add(mapOf("senderUid" to uid,"senderName" to myName,"text" to draft.trim(),"createdAt" to FieldValue.serverTimestamp())) }
-                        .addOnSuccessListener { draft="" }
-                        .addOnFailureListener { info="Không gửi được tin nhắn. Kiểm tra Rules." }
+                        .continueWithTask { convo.collection("messages").add(mapOf("senderUid" to uid,"senderName" to myName,"text" to textToSend,"createdAt" to FieldValue.serverTimestamp())) }
+                        .addOnSuccessListener {
+                            db.collection("users").document(person.uid).collection("notifications").document().set(mapOf(
+                                "fromUid" to uid,
+                                "type" to "message",
+                                "friendshipId" to cid,
+                                "title" to "Tin nhắn mới từ $myName",
+                                "body" to textToSend.take(100),
+                                "read" to false,
+                                "createdAt" to FieldValue.serverTimestamp()
+                            ))
+                            draft=""
+                        }
+                        .addOnFailureListener { error -> info="Không gửi được tin nhắn: " + (error.message ?: error.javaClass.simpleName) }
                 }) { Icon(Icons.Default.Send,null) }
             }
         }
