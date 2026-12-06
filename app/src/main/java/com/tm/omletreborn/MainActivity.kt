@@ -14,6 +14,7 @@ import android.os.Build
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,6 +30,7 @@ import androidx.compose.material3.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.ListenerRegistration
@@ -36,6 +38,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -410,7 +415,7 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
     var friends by remember { mutableStateOf<List<ChatFriend>>(emptyList()) }
     var requests by remember { mutableStateOf<List<ChatFriend>>(emptyList()) }
     var selected by remember { mutableStateOf<ChatFriend?>(null) }
-    var messages by remember { mutableStateOf<List<String>>(emptyList()) }
+    var messages by remember { mutableStateOf<List<com.google.firebase.firestore.DocumentSnapshot>>(emptyList()) }
     var draft by remember { mutableStateOf("") }
     var info by remember { mutableStateOf("") }
 
@@ -478,7 +483,7 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
             val cid = listOf(uid, target.uid).sorted().joinToString("_")
             val reg = db.collection("conversations").document(cid).collection("messages").orderBy("createdAt").limit(100)
                 .addSnapshotListener { snap, _ ->
-                    messages = snap?.documents?.map { (it.getString("senderName") ?: "Người chơi") + ": " + (it.getString("text") ?: "") } ?: emptyList()
+                    messages = snap?.documents ?: emptyList()
                 }
             onDispose { reg.remove() }
         }
@@ -627,38 +632,81 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
             }
         } else {
             val person=selected!!
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                IconButton(onClick={selected=null}) { Icon(Icons.Default.ArrowBack,null,tint=Color.White) }
-                Text(person.username,color=Color.White,fontSize=18.sp,fontWeight=FontWeight.Bold)
-            }
-            LazyColumn(Modifier.weight(1f).fillMaxWidth().background(Panel,RoundedCornerShape(12.dp)).padding(10.dp)) {
-                items(messages.size) { i -> Text(messages[i],color=Color.White,fontSize=13.sp) }
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                OutlinedTextField(value=draft,onValueChange={draft=it.take(300)},modifier=Modifier.weight(1f),singleLine=true,label={Text("Tin nhắn")})
-                Spacer(Modifier.width(8.dp))
-                Button(enabled=draft.isNotBlank(),onClick={
-                    val cid=listOf(uid,person.uid).sorted().joinToString("_")
-                    val convo=db.collection("conversations").document(cid)
-                    val ids=listOf(uid,person.uid).sorted()
-                    val textToSend=draft.trim()
-                    convo.set(mapOf("memberUids" to ids,"memberNames" to mapOf(uid to myName,person.uid to person.username)),com.google.firebase.firestore.SetOptions.merge())
-                        .continueWithTask { convo.collection("messages").add(mapOf("senderUid" to uid,"senderName" to myName,"text" to textToSend,"createdAt" to FieldValue.serverTimestamp())) }
-                        .addOnSuccessListener {
-                            db.collection("users").document(person.uid).collection("notifications").document().set(mapOf(
-                                "fromUid" to uid,
-                                "type" to "message",
-                                "friendshipId" to cid,
-                                "title" to "Tin nhắn mới từ $myName",
-                                "body" to textToSend.take(100),
-                                "read" to false,
-                                "createdAt" to FieldValue.serverTimestamp()
-                            ))
-                            draft=""
+            Column(Modifier.fillMaxSize().background(Color(0xFF050D18), RoundedCornerShape(22.dp)).border(1.dp, Color(0xFF123B58), RoundedCornerShape(22.dp))) {
+                Row(
+                    Modifier.fillMaxWidth().background(Color(0xFF0A1A2C), RoundedCornerShape(topStart=22.dp, topEnd=22.dp)).padding(horizontal=14.dp, vertical=12.dp),
+                    verticalAlignment=Alignment.CenterVertically
+                ) {
+                    IconButton(onClick={selected=null}) { Icon(Icons.Default.ArrowBack,null,tint=Color.White) }
+                    Box(Modifier.size(54.dp).background(Brush.linearGradient(listOf(Color(0xFF20E6E8), Color(0xFF0789D9))), CircleShape), contentAlignment=Alignment.Center) {
+                        Text(person.username.take(1).uppercase(), color=Color.White, fontSize=23.sp, fontWeight=FontWeight.Black)
+                        Box(Modifier.align(Alignment.BottomEnd).size(13.dp).background(Color(0xFF12E85A), CircleShape).border(2.dp, Color(0xFF0A1A2C), CircleShape))
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(person.username.uppercase(),color=Color.White,fontSize=20.sp,fontWeight=FontWeight.Black)
+                        Text("ĐANG KẾT NỐI",color=Color(0xFF43DDEB),fontSize=9.sp,letterSpacing=1.5.sp)
+                    }
+                    IconButton(onClick={info="Cuộc trò chuyện với ${person.username}"}) { Icon(Icons.Default.Info,null,tint=Color(0xFF45B9FF)) }
+                }
+                LazyColumn(
+                    Modifier.weight(1f).fillMaxWidth().padding(horizontal=14.dp, vertical=12.dp),
+                    verticalArrangement=Arrangement.spacedBy(13.dp)
+                ) {
+                    items(messages.size) { i ->
+                        val doc=messages[i]
+                        val mine=doc.getString("senderUid")==uid
+                        val body=doc.getString("text").orEmpty()
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement=if(mine) Arrangement.End else Arrangement.Start) {
+                            Column(
+                                Modifier.widthIn(max=270.dp)
+                                    .background(
+                                        Brush.linearGradient(if(mine) listOf(Color(0xFF11DDE7),Color(0xFF078DCE)) else listOf(Color(0xFF10263A),Color(0xFF153B52))),
+                                        RoundedCornerShape(topStart=22.dp,topEnd=22.dp,bottomStart=if(mine)22.dp else 5.dp,bottomEnd=if(mine)5.dp else 22.dp)
+                                    ).padding(horizontal=17.dp, vertical=12.dp)
+                            ) {
+                                Text(body,color=Color.White,fontSize=15.sp,fontWeight=FontWeight.SemiBold)
+                                Text(doc.getString("senderName") ?: person.username,color=Color.White.copy(alpha=.68f),fontSize=9.sp,modifier=Modifier.padding(top=4.dp))
+                            }
                         }
-                        .addOnFailureListener { error -> info="Không gửi được tin nhắn: " + (error.message ?: error.javaClass.simpleName) }
-                }) { Icon(Icons.Default.Send,null) }
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().background(Color(0xFF08182A), RoundedCornerShape(bottomStart=22.dp,bottomEnd=22.dp)).padding(horizontal=10.dp, vertical=10.dp),
+                    verticalAlignment=Alignment.CenterVertically
+                ) {
+                    IconButton(onClick={info="Tính năng gửi ảnh sẽ được bổ sung sau."}) { Icon(Icons.Default.Image,null,tint=Color(0xFF16C9E8),modifier=Modifier.size(27.dp)) }
+                    OutlinedTextField(
+                        value=draft,onValueChange={draft=it.take(300)},modifier=Modifier.weight(1f),
+                        singleLine=true,placeholder={Text("Nhắn tin...")},
+                        shape=RoundedCornerShape(24.dp),
+                        colors=OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor=Color(0xFF1BD9E8),unfocusedBorderColor=Color(0xFF31536C),
+                            focusedTextColor=Color.White,unfocusedTextColor=Color.White,cursorColor=Color(0xFF37E8F1)
+                        )
+                    )
+                    IconButton(
+                        enabled=draft.isNotBlank(),
+                        onClick={
+                            val cid=listOf(uid,person.uid).sorted().joinToString("_")
+                            val convo=db.collection("conversations").document(cid)
+                            val ids=listOf(uid,person.uid).sorted()
+                            val textToSend=draft.trim()
+                            convo.set(mapOf("memberUids" to ids,"memberNames" to mapOf(uid to myName,person.uid to person.username)),com.google.firebase.firestore.SetOptions.merge())
+                                .continueWithTask { convo.collection("messages").add(mapOf("senderUid" to uid,"senderName" to myName,"text" to textToSend,"createdAt" to FieldValue.serverTimestamp())) }
+                                .addOnSuccessListener {
+                                    db.collection("users").document(person.uid).collection("notifications").document().set(mapOf(
+                                        "fromUid" to uid,"type" to "message","friendshipId" to cid,
+                                        "title" to "Tin nhắn mới từ $myName","body" to textToSend.take(100),
+                                        "read" to false,"createdAt" to FieldValue.serverTimestamp()
+                                    ))
+                                    draft=""
+                                }
+                                .addOnFailureListener { error -> info="Không gửi được tin nhắn: " + (error.message ?: error.javaClass.simpleName) }
+                        }
+                    ) { Icon(Icons.Default.Send,null,tint=Color(0xFF21E6F0),modifier=Modifier.size(27.dp)) }
+                    IconButton(onClick={ draft="👍" }) { Icon(Icons.Default.ThumbUp,null,tint=Color(0xFF18D3E7),modifier=Modifier.size(25.dp)) }
+                }
             }
         }
     }
@@ -813,9 +861,8 @@ private fun RoomsPage(signedIn: Boolean, userEmail: String, onLogin: () -> Unit)
     var game by remember { mutableStateOf("Minecraft PE") }
     var description by remember { mutableStateOf("") }
     var maxPlayers by remember { mutableStateOf("8") }
-    var minecraftVersion by remember { mutableStateOf("v26.40") }
-    var versionMenu by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
+    var minecraftVersion by remember { mutableStateOf(detectMinecraftVersion(context)) }
+        var busy by remember { mutableStateOf(false) }
     var pendingRoomId by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(signedIn) {
@@ -863,7 +910,7 @@ private fun RoomsPage(signedIn: Boolean, userEmail: String, onLogin: () -> Unit)
             }
             Button(
                 enabled = pendingRoomId == null,
-                onClick = { if (signedIn) showCreate = true else onLogin() },
+                onClick = { if (signedIn) { minecraftVersion = detectMinecraftVersion(context); showCreate = true } else onLogin() },
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Color(0xFF20B8F5),
@@ -898,15 +945,30 @@ private fun RoomsPage(signedIn: Boolean, userEmail: String, onLogin: () -> Unit)
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Box(
-                        Modifier.size(190.dp)
-                            .background(
+                    val emptyRoomImage = remember {
+                        runCatching {
+                            val encoded = context.assets.open("empty_rooms_image.b64").bufferedReader().use { it.readText() }
+                            val bytes = Base64.decode(encoded, Base64.DEFAULT)
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size).asImageBitmap()
+                        }.getOrNull()
+                    }
+                    if (emptyRoomImage != null) {
+                        Image(
+                            bitmap = emptyRoomImage,
+                            contentDescription = "Minh họa chưa có phòng đang mở",
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            contentScale = androidx.compose.ui.layout.ContentScale.Fit
+                        )
+                    } else {
+                        Box(
+                            Modifier.size(190.dp).background(
                                 Brush.radialGradient(listOf(Color(0x5534E9F4), Color.Transparent)),
                                 CircleShape
                             ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Default.MeetingRoom, null, tint = Color(0xFF36D8F0), modifier = Modifier.size(108.dp))
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.MeetingRoom, null, tint = Color(0xFF36D8F0), modifier = Modifier.size(108.dp))
+                        }
                     }
                     Spacer(Modifier.height(12.dp))
                     Text("Chưa có phòng nào đang mở", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
@@ -1007,35 +1069,58 @@ private fun RoomsPage(signedIn: Boolean, userEmail: String, onLogin: () -> Unit)
     }
 
     if (showCreate) {
-        Dialog(onDismissRequest = { if (!busy) showCreate = false }) {
-            Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(22.dp)).padding(20.dp)) {
-                Text("Tạo phòng mới", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(value = roomName, onValueChange = { roomName = it.take(40) }, label = { Text("Tên phòng") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(value = game, onValueChange = { game = it.take(30) }, label = { Text("Game") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
-                Box {
-                    OutlinedButton(onClick = { versionMenu = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Phiên bản Minecraft: $minecraftVersion")
-                        Spacer(Modifier.weight(1f))
-                        Icon(Icons.Default.ArrowDropDown, null)
+        Dialog(
+            onDismissRequest = { if (!busy) showCreate = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Column(
+                Modifier.fillMaxWidth(.92f).widthIn(max = 460.dp)
+                    .border(1.5.dp, Brush.linearGradient(listOf(Color(0xFF4DFBFF), Color(0xFF168BFF), Color(0xFF7B5CFF))), RoundedCornerShape(30.dp))
+                    .background(Brush.linearGradient(listOf(Color(0xFF123B60), Color(0xFF0A1B32), Color(0xFF071426))), RoundedCornerShape(30.dp))
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(46.dp).background(Brush.linearGradient(listOf(Color(0xFF25F2F0), Color(0xFF168BFF))), RoundedCornerShape(15.dp)), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Add, null, tint = Color.White, modifier = Modifier.size(27.dp))
                     }
-                    DropdownMenu(expanded = versionMenu, onDismissRequest = { versionMenu = false }, modifier = Modifier.heightIn(max = 320.dp)) {
-                        MinecraftVersions.all.forEach { v ->
-                            DropdownMenuItem(text = { Text(v) }, onClick = {
-                                minecraftVersion = v
-                                versionMenu = false
-                            })
-                        }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Tạo phòng mới", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("MỞ PHÒNG • MỜI ĐỒNG ĐỘI", color = Color(0xFF67EFFF), fontSize = 9.sp, letterSpacing = 1.2.sp)
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(value = description, onValueChange = { description = it.take(120) }, label = { Text("Mô tả (không bắt buộc)") }, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(value = maxPlayers, onValueChange = { maxPlayers = it.filter(Char::isDigit).take(2) }, label = { Text("Số người tối đa (2–20)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Spacer(Modifier.height(18.dp))
+                val fieldColors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Color(0xFF32E8FF),
+                    unfocusedBorderColor = Color(0xFF4A789D),
+                    focusedLabelColor = Color(0xFF62EFFF),
+                    cursorColor = Color(0xFF62EFFF),
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White
+                )
+                OutlinedTextField(value = roomName, onValueChange = { roomName = it.take(40) }, label = { Text("Tên phòng") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), colors = fieldColors)
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(value = game, onValueChange = { game = it.take(30) }, label = { Text("Game") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), colors = fieldColors)
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(value = description, onValueChange = { description = it.take(120) }, label = { Text("Mô tả (không bắt buộc)") }, modifier = Modifier.fillMaxWidth(), minLines = 2, shape = RoundedCornerShape(18.dp), colors = fieldColors)
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(value = maxPlayers, onValueChange = { maxPlayers = it.filter(Char::isDigit).take(2) }, label = { Text("Số người tối đa (2–20)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), colors = fieldColors)
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    Modifier.fillMaxWidth().background(Color(0xFF0A2945), RoundedCornerShape(15.dp))
+                        .border(1.dp, Color(0xFF25CFFF).copy(alpha = .65f), RoundedCornerShape(15.dp)).padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Verified, null, tint = Color(0xFF5CF5FF))
+                    Spacer(Modifier.width(9.dp))
+                    Column {
+                        Text("Phiên bản Minecraft tự động", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(minecraftVersion, color = Color(0xFF6CEBFF), fontSize = 12.sp)
+                    }
+                }
+                Spacer(Modifier.height(18.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(onClick = { showCreate = false }, modifier = Modifier.weight(1f), enabled = !busy) { Text("Hủy") }
                     Button(
                         modifier = Modifier.weight(1f),
@@ -1070,7 +1155,7 @@ private fun RoomsPage(signedIn: Boolean, userEmail: String, onLogin: () -> Unit)
                                     roomName = ""
                                     description = ""
                                     maxPlayers = "8"
-                                    minecraftVersion = "v26.40"
+                                    minecraftVersion = detectMinecraftVersion(context)
                                     info = "Tạo phòng thành công! Mã phòng: $roomCode"
                                     android.widget.Toast.makeText(
                                         context, "Tạo phòng thành công! Mã: $roomCode",
