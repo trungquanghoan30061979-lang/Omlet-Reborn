@@ -21,6 +21,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
@@ -59,6 +63,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import java.io.DataOutputStream
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
@@ -136,6 +141,124 @@ private suspend fun uploadImageToCloudinary(context: Context, uri: Uri): String 
             connection.disconnect()
         }
     }
+
+
+private suspend fun uploadAvatarBitmapToCloudinary(bitmap: android.graphics.Bitmap): String =
+    withContext(Dispatchers.IO) {
+        val bytes = ByteArrayOutputStream().use { stream ->
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, stream)
+            stream.toByteArray()
+        }
+        if (bytes.isEmpty()) throw IllegalStateException("Không xử lý được ảnh đã căn chỉnh.")
+        if (bytes.size > CLOUDINARY_MAX_IMAGE_BYTES) {
+            throw IllegalStateException("Ảnh sau khi căn chỉnh vẫn quá lớn.")
+        }
+        val boundary = "----OmletAvatar" + UUID.randomUUID().toString().replace("-", "")
+        val connection = (URL("https://api.cloudinary.com/v1_1/$CLOUDINARY_CLOUD_NAME/image/upload")
+            .openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 20_000
+            readTimeout = 45_000
+            setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+        }
+        try {
+            DataOutputStream(connection.outputStream).use { output ->
+                output.writeBytes("--$boundary\r\n")
+                output.writeBytes("Content-Disposition: form-data; name=\"upload_preset\"\r\n\r\n")
+                output.write(CLOUDINARY_UPLOAD_PRESET.toByteArray(Charsets.UTF_8))
+                output.writeBytes("\r\n--$boundary\r\n")
+                output.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"omlet_avatar.jpg\"\r\n")
+                output.writeBytes("Content-Type: image/jpeg\r\n\r\n")
+                output.write(bytes)
+                output.writeBytes("\r\n--$boundary--\r\n")
+                output.flush()
+            }
+            val status = connection.responseCode
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val responseText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val response = try { JSONObject(responseText) } catch (_: Exception) { JSONObject() }
+            if (status !in 200..299) {
+                val detail = response.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() } ?: "HTTP $status"
+                throw IllegalStateException("Cloudinary từ chối ảnh đại diện: $detail")
+            }
+            response.optString("secure_url").takeIf { it.startsWith("https://") }
+                ?: throw IllegalStateException("Cloudinary không trả về URL ảnh hợp lệ.")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+@Composable
+private fun AvatarCropDialog(
+    source: android.graphics.Bitmap,
+    onDismiss: () -> Unit,
+    onConfirm: (android.graphics.Bitmap) -> Unit
+) {
+    var zoom by remember(source) { mutableFloatStateOf(1f) }
+    var offsetX by remember(source) { mutableFloatStateOf(0f) }
+    var offsetY by remember(source) { mutableFloatStateOf(0f) }
+    val cropSize = 280.dp
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val viewportPx = with(density) { cropSize.toPx() }
+    val baseScale = viewportPx / minOf(source.width, source.height).toFloat()
+    val displayedMax = maxOf(source.width, source.height) * baseScale * zoom
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(shape = RoundedCornerShape(24.dp), color = Panel) {
+            Column(
+                Modifier.fillMaxWidth().padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Căn chỉnh ảnh đại diện", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                Text("Kéo ảnh để căn giữa, dùng hai ngón tay để phóng to hoặc thu nhỏ.", color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+                Box(
+                    Modifier.size(cropSize).clip(CircleShape)
+                        .border(3.dp, Cyan, CircleShape)
+                        .pointerInput(source) {
+                            detectTransformGestures { _, pan, gestureZoom, _ ->
+                                zoom = (zoom * gestureZoom).coerceIn(1f, 5f)
+                                val scaledMax = maxOf(source.width, source.height) * baseScale * zoom
+                                val maxOffset = ((scaledMax - viewportPx) / 2f).coerceAtLeast(0f)
+                                offsetX = (offsetX + pan.x).coerceIn(-maxOffset, maxOffset)
+                                offsetY = (offsetY + pan.y).coerceIn(-maxOffset, maxOffset)
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        bitmap = source.asImageBitmap(),
+                        contentDescription = "Căn chỉnh ảnh đại diện",
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().graphicsLayer {
+                            scaleX = zoom
+                            scaleY = zoom
+                            translationX = offsetX
+                            translationY = offsetY
+                        }
+                    )
+                }
+                Slider(value = zoom, onValueChange = { value ->
+                    zoom = value
+                    val maxOffset = ((maxOf(source.width, source.height) * baseScale * zoom - viewportPx) / 2f).coerceAtLeast(0f)
+                    offsetX = offsetX.coerceIn(-maxOffset, maxOffset)
+                    offsetY = offsetY.coerceIn(-maxOffset, maxOffset)
+                }, valueRange = 1f..5f)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("Hủy") }
+                    Button(onClick = {
+                        val side = (minOf(source.width, source.height) / zoom).toInt().coerceAtLeast(1)
+                        val centerX = source.width / 2f - offsetX / (baseScale * zoom)
+                        val centerY = source.height / 2f - offsetY / (baseScale * zoom)
+                        val left = (centerX - side / 2f).toInt().coerceIn(0, source.width - side)
+                        val top = (centerY - side / 2f).toInt().coerceIn(0, source.height - side)
+                        onConfirm(android.graphics.Bitmap.createBitmap(source, left, top, side, side))
+                    }, modifier = Modifier.weight(1f)) { Text("Dùng ảnh này") }
+                }
+            }
+        }
+    }
+}
 
 private fun normalizeUsernameForSearch(value: String): String {
     val lower = value.lowercase(Locale.ROOT).replace('đ', 'd')
@@ -326,7 +449,7 @@ fun OmletApp(openNotificationsInitially: Boolean = false) {
     ) {
         Surface(Modifier.fillMaxSize(), color = PageBg) {
             Column(Modifier.fillMaxSize()) {
-                Row(
+                if (page != "chat") Row(
                     Modifier.fillMaxWidth()
                         .background(Navy)
                         .padding(horizontal = 18.dp, vertical = 12.dp),
@@ -396,7 +519,7 @@ fun OmletApp(openNotificationsInitially: Boolean = false) {
                     }
                 }
 
-                Row(
+                if (page != "chat") Row(
                     Modifier.fillMaxWidth()
                         .background(Navy)
                         .border(width = 1.dp, color = Color(0xFF132B4A))
@@ -1662,29 +1785,22 @@ private fun ProfilePage(
     var newName by remember { mutableStateOf("") }
     var nameCooldownUntil by remember(uid) { mutableStateOf<Long?>(null) }
     var uploadingAvatar by remember { mutableStateOf(false) }
+    var pendingAvatarBitmap by remember(uid) { mutableStateOf<android.graphics.Bitmap?>(null) }
     var showSettings by remember { mutableStateOf(false) }
     var profileTab by remember { mutableStateOf(0) }
     var profileMessage by remember { mutableStateOf("") }
     val profileScope = rememberCoroutineScope()
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null && uid.isNotBlank()) {
-            uploadingAvatar = true
             profileScope.launch {
                 try {
-                    val url = uploadImageToCloudinary(context, uri)
-                    db.collection("users").document(uid).update("avatarUrl", url)
-                        .addOnSuccessListener {
-                            avatarUrl = url
-                            profileMessage = "Đã cập nhật ảnh đại diện."
-                            uploadingAvatar = false
-                        }
-                        .addOnFailureListener { error ->
-                            profileMessage = "Ảnh đã tải lên nhưng chưa lưu được hồ sơ: ${error.message ?: "lỗi không rõ"}"
-                            uploadingAvatar = false
-                        }
+                    val bitmap = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                    }
+                    if (bitmap == null) profileMessage = "Không đọc được ảnh đã chọn."
+                    else pendingAvatarBitmap = bitmap
                 } catch (error: Exception) {
-                    profileMessage = error.message ?: "Tải ảnh thất bại."
-                    uploadingAvatar = false
+                    profileMessage = error.message ?: "Không mở được ảnh."
                 }
             }
         }
@@ -1749,7 +1865,7 @@ private fun ProfilePage(
                 ) {
                     if (avatarUrl.isNotBlank()) {
                         AsyncImage(model = avatarUrl, contentDescription = "Ảnh đại diện",
-                            modifier = Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                            modifier = Modifier.fillMaxSize().clip(CircleShape), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
                     } else {
                         Icon(Icons.Default.Person, null, tint = Color(0xFFD7E5EA), modifier = Modifier.size(70.dp))
                     }
@@ -1910,11 +2026,11 @@ private fun ProfilePage(
                                 if (lastChange != null && System.currentTimeMillis() - lastChange.toDate().time < 7L * 24L * 60L * 60L * 1000L) {
                                     throw IllegalStateException("Bạn chỉ được đổi tên 1 lần mỗi 7 ngày.")
                                 }
-                                if (newNameDoc.exists()) throw IllegalStateException("Tên này đã có người sử dụng.")
+                                if (newNameDoc.exists() && newNameDoc.getString("uid") == uid) throw IllegalStateException("Đây đã là tên hiện tại của bạn.")
                                 if (!oldNameDoc.exists() || oldNameDoc.getString("uid") != uid) {
                                     throw IllegalStateException("Không tìm thấy tên tài khoản hiện tại.")
                                 }
-                                if (newDirectory.exists()) throw IllegalStateException("Tên này đã có người sử dụng.")
+                                if (newDirectory.exists() && newDirectory.getString("uid") == uid) throw IllegalStateException("Đây đã là tên hiện tại của bạn.")
                                 val authEmail = oldNameDoc.getString("authEmail") ?: FirebaseAuth.getInstance().currentUser?.email.orEmpty()
                                 tx.delete(oldUsernameRef)
                                 tx.delete(oldDirectoryRef)
@@ -1945,6 +2061,38 @@ private fun ProfilePage(
                 ) { Text("Lưu tên") }
             },
             dismissButton = { TextButton(onClick = { editName = false }) { Text("Đóng") } }
+        )
+    }
+
+    if (pendingAvatarBitmap != null) {
+        AvatarCropDialog(
+            source = pendingAvatarBitmap!!,
+            onDismiss = { pendingAvatarBitmap = null },
+            onConfirm = { cropped ->
+                pendingAvatarBitmap = null
+                uploadingAvatar = true
+                profileScope.launch {
+                    try {
+                        val url = uploadAvatarBitmapToCloudinary(cropped)
+                        db.collection("users").document(uid).update("avatarUrl", url)
+                            .addOnSuccessListener {
+                                avatarUrl = url
+                                profileMessage = "Đã cập nhật ảnh đại diện."
+                                uploadingAvatar = false
+                                cropped.recycle()
+                            }
+                            .addOnFailureListener { error ->
+                                profileMessage = "Ảnh đã tải lên nhưng chưa lưu được hồ sơ: ${error.message ?: "lỗi không rõ"}"
+                                uploadingAvatar = false
+                                cropped.recycle()
+                            }
+                    } catch (error: Exception) {
+                        profileMessage = error.message ?: "Tải ảnh đại diện thất bại."
+                        uploadingAvatar = false
+                        cropped.recycle()
+                    }
+                }
+            }
         )
     }
 
