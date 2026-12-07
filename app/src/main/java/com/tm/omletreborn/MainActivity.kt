@@ -1559,6 +1559,8 @@ private fun ProfilePage(
     var nameCooldownUntil by remember(uid) { mutableStateOf<Long?>(null) }
     var uploadingAvatar by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var profileTab by remember { mutableStateOf(0) }
+    var profileMessage by remember { mutableStateOf("") }
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null && uid.isNotBlank()) {
             uploadingAvatar = true
@@ -1574,8 +1576,6 @@ private fun ProfilePage(
             }.addOnFailureListener { profileMessage = "Tải ảnh thất bại: ${it.message ?: "lỗi không rõ"}"; uploadingAvatar = false }
         }
     }
-    var profileTab by remember { mutableStateOf(0) }
-    var profileMessage by remember { mutableStateOf("") }
 
     LaunchedEffect(uid, signedIn) {
         if (signedIn && uid.isNotBlank()) {
