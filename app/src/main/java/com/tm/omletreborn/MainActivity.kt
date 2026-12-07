@@ -145,10 +145,17 @@ private suspend fun uploadImageToCloudinary(context: Context, uri: Uri): String 
 
 private suspend fun uploadAvatarBitmapToCloudinary(bitmap: android.graphics.Bitmap): String =
     withContext(Dispatchers.IO) {
+        val maxSide = 1024
+        val scale = minOf(1f, maxSide.toFloat() / maxOf(bitmap.width, bitmap.height).toFloat())
+        val uploadBitmap = if (scale < 1f) android.graphics.Bitmap.createScaledBitmap(
+            bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1),
+            (bitmap.height * scale).toInt().coerceAtLeast(1), true
+        ) else bitmap
         val bytes = ByteArrayOutputStream().use { stream ->
-            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, stream)
+            uploadBitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 86, stream)
             stream.toByteArray()
         }
+        if (uploadBitmap !== bitmap) uploadBitmap.recycle()
         if (bytes.isEmpty()) throw IllegalStateException("Không xử lý được ảnh đã căn chỉnh.")
         if (bytes.size > CLOUDINARY_MAX_IMAGE_BYTES) {
             throw IllegalStateException("Ảnh sau khi căn chỉnh vẫn quá lớn.")
@@ -375,6 +382,7 @@ fun OmletApp(openNotificationsInitially: Boolean = false) {
             }
         )
     }
+    LaunchedEffect(page) { if (page != "chat") chatConversationOpen = false }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
