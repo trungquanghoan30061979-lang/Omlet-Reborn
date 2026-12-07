@@ -135,14 +135,27 @@ class MainActivity : ComponentActivity() {
         setContent { OmletApp(openNotificationsInitially = intent.getBooleanExtra("open_notifications", false)) }
     }
 
+    private fun updatePresence(isOnline: Boolean) {
+        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        FirebaseFirestore.getInstance().collection("userPresence").document(uid)
+            .set(mapOf("uid" to uid, "online" to isOnline, "lastSeen" to FieldValue.serverTimestamp()),
+                com.google.firebase.firestore.SetOptions.merge())
+    }
+
     override fun onResume() {
         super.onResume()
+        updatePresence(true)
         // Bong bóng luôn nổi trên các ứng dụng khác; không cần quyền Usage Access.
         if (android.provider.Settings.canDrawOverlays(this)) {
             val serviceIntent = android.content.Intent(this, ChatBubbleService::class.java)
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) startForegroundService(serviceIntent)
             else startService(serviceIntent)
         }
+    }
+
+    override fun onPause() {
+        updatePresence(false)
+        super.onPause()
     }
 }
 
@@ -1495,9 +1508,29 @@ private fun ProfilePage(
     val minecraftVersion = remember(context) { detectMinecraftVersion(context) }
     var displayName by remember(uid, userEmail) { mutableStateOf(userEmail.ifBlank { "Người chơi" }) }
     var bio by remember(uid) { mutableStateOf("") }
+    var avatarUrl by remember(uid) { mutableStateOf("") }
     var editBio by remember { mutableStateOf(false) }
     var editValue by remember { mutableStateOf("") }
+    var editName by remember { mutableStateOf(false) }
+    var newName by remember { mutableStateOf("") }
+    var nameCooldownUntil by remember(uid) { mutableStateOf<Long?>(null) }
+    var uploadingAvatar by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null && uid.isNotBlank()) {
+            uploadingAvatar = true
+            val avatarRef = FirebaseStorage.getInstance().reference.child("avatars/$uid/avatar_${System.currentTimeMillis()}.jpg")
+            avatarRef.putFile(uri).continueWithTask { task ->
+                if (!task.isSuccessful) throw (task.exception ?: IllegalStateException("Không tải được ảnh"))
+                avatarRef.downloadUrl
+            }.addOnSuccessListener { download ->
+                val url = download.toString()
+                db.collection("users").document(uid).update("avatarUrl", url)
+                    .addOnSuccessListener { avatarUrl = url; profileMessage = "Đã cập nhật ảnh đại diện."; uploadingAvatar = false }
+                    .addOnFailureListener { profileMessage = "Ảnh đã tải lên nhưng chưa lưu được hồ sơ: ${it.message}"; uploadingAvatar = false }
+            }.addOnFailureListener { profileMessage = "Tải ảnh thất bại: ${it.message ?: "lỗi không rõ"}"; uploadingAvatar = false }
+        }
+    }
     var profileTab by remember { mutableStateOf(0) }
     var profileMessage by remember { mutableStateOf("") }
 
@@ -1507,6 +1540,9 @@ private fun ProfilePage(
                 .addOnSuccessListener { doc ->
                     displayName = doc.getString("username") ?: displayName
                     bio = doc.getString("bio").orEmpty()
+                    avatarUrl = doc.getString("avatarUrl").orEmpty()
+                    val changedAt = doc.getTimestamp("lastUsernameChangeAt")
+                    nameCooldownUntil = changedAt?.toDate()?.time?.plus(7L * 24L * 60L * 60L * 1000L)
                 }
         }
     }
@@ -1517,8 +1553,8 @@ private fun ProfilePage(
             .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { editValue = bio; editBio = true }) {
-                Icon(Icons.Default.Edit, "Chỉnh sửa hồ sơ", tint = Color.White)
+            IconButton(onClick = { newName = displayName; editName = true }) {
+                Icon(Icons.Default.Edit, "Đổi tên và ảnh đại diện", tint = Color.White)
             }
             Spacer(Modifier.weight(1f))
             IconButton(onClick = { showSettings = true }) {
@@ -1550,14 +1586,18 @@ private fun ProfilePage(
                 }
                 Box(
                     Modifier.size(100.dp)
-                        .background(
-                            Brush.linearGradient(listOf(Color(0xFF183E58), Color(0xFF345D74))),
-                            CircleShape
-                        )
-                        .border(1.dp, Color(0xFF8CBBCB), CircleShape),
+                        .background(Brush.linearGradient(listOf(Color(0xFF183E58), Color(0xFF345D74))), CircleShape)
+                        .border(1.dp, Color(0xFF8CBBCB), CircleShape)
+                        .clickable { avatarPicker.launch("image/*") },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.Person, null, tint = Color(0xFFD7E5EA), modifier = Modifier.size(70.dp))
+                    if (avatarUrl.isNotBlank()) {
+                        AsyncImage(model = avatarUrl, contentDescription = "Ảnh đại diện",
+                            modifier = Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                    } else {
+                        Icon(Icons.Default.Person, null, tint = Color(0xFFD7E5EA), modifier = Modifier.size(70.dp))
+                    }
+                    if (uploadingAvatar) CircularProgressIndicator(Modifier.size(28.dp), color = Cyan, strokeWidth = 2.dp)
                 }
             }
             Spacer(Modifier.height(18.dp))
@@ -1652,6 +1692,103 @@ private fun ProfilePage(
             }
             if (profileMessage.isNotBlank()) Text(profileMessage, color = Cyan, fontSize = 12.sp)
         }
+    }
+
+    if (editName) {
+        val remaining = nameCooldownUntil?.let { (it - System.currentTimeMillis()).coerceAtLeast(0L) } ?: 0L
+        val canRename = remaining <= 0L
+        AlertDialog(
+            onDismissRequest = { editName = false },
+            title = { Text("Chỉnh sửa hồ sơ") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it.filter { ch -> ch.isLetterOrDigit() || ch == '_' || ch == '.' || ch == '-' }.take(20) },
+                        label = { Text("Tên người dùng") },
+                        singleLine = true,
+                        enabled = canRename,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        if (canRename) "Bạn có thể đổi tên. Sau khi lưu, lần đổi tiếp theo sẽ mở sau 7 ngày."
+                        else "Bạn chỉ được đổi tên 1 lần mỗi 7 ngày.",
+                        color = Muted, fontSize = 11.sp
+                    )
+                    if (!canRename) {
+                        val days = (remaining / 86_400_000L).toInt()
+                        val hours = ((remaining % 86_400_000L) / 3_600_000L).toInt()
+                        Text("Còn $days ngày $hours giờ.", color = Cyan, fontSize = 12.sp)
+                    }
+                    OutlinedButton(onClick = { avatarPicker.launch("image/*") }, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Default.Image, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (uploadingAvatar) "Đang tải ảnh..." else "Chọn ảnh đại diện")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = canRename && newName.trim().length in 3..20,
+                    onClick = {
+                        val chosen = newName.trim()
+                        val oldKey = normalizeUsernameForSearch(displayName)
+                        val newKey = normalizeUsernameForSearch(chosen)
+                        if (newKey.isBlank() || chosen.length !in 3..20) {
+                            profileMessage = "Tên phải có 3–20 ký tự."
+                        } else if (newKey == oldKey) {
+                            editName = false
+                        } else {
+                            val userRef = db.collection("users").document(uid)
+                            val oldUsernameRef = db.collection("usernames").document(oldKey)
+                            val newUsernameRef = db.collection("usernames").document(newKey)
+                            val oldDirectoryRef = db.collection("userDirectory").document(oldKey)
+                            val newDirectoryRef = db.collection("userDirectory").document(newKey)
+                            db.runTransaction { tx ->
+                                val userDoc = tx.get(userRef)
+                                val newNameDoc = tx.get(newUsernameRef)
+                                val oldNameDoc = tx.get(oldUsernameRef)
+                                val oldDirectory = tx.get(oldDirectoryRef)
+                                val newDirectory = tx.get(newDirectoryRef)
+                                val lastChange = userDoc.getTimestamp("lastUsernameChangeAt")
+                                if (lastChange != null && System.currentTimeMillis() - lastChange.toDate().time < 7L * 24L * 60L * 60L * 1000L) {
+                                    throw IllegalStateException("Bạn chỉ được đổi tên 1 lần mỗi 7 ngày.")
+                                }
+                                if (newNameDoc.exists()) throw IllegalStateException("Tên này đã có người sử dụng.")
+                                if (!oldNameDoc.exists() || oldNameDoc.getString("uid") != uid) {
+                                    throw IllegalStateException("Không tìm thấy tên tài khoản hiện tại.")
+                                }
+                                if (newDirectory.exists()) throw IllegalStateException("Tên này đã có người sử dụng.")
+                                val authEmail = oldNameDoc.getString("authEmail") ?: FirebaseAuth.getInstance().currentUser?.email.orEmpty()
+                                tx.delete(oldUsernameRef)
+                                tx.delete(oldDirectoryRef)
+                                tx.set(newUsernameRef, mapOf(
+                                    "uid" to uid, "authEmail" to authEmail, "username" to chosen,
+                                    "createdAt" to FieldValue.serverTimestamp()
+                                ))
+                                tx.set(newDirectoryRef, mapOf(
+                                    "uid" to uid, "username" to chosen,
+                                    "usernameSearch" to normalizeUsernameForSearch(chosen),
+                                    "createdAt" to FieldValue.serverTimestamp()
+                                ))
+                                tx.update(userRef, mapOf(
+                                    "username" to chosen,
+                                    "lastUsernameChangeAt" to FieldValue.serverTimestamp()
+                                ))
+                                chosen
+                            }.addOnSuccessListener { saved ->
+                                displayName = saved
+                                nameCooldownUntil = System.currentTimeMillis() + 7L * 24L * 60L * 60L * 1000L
+                                profileMessage = "Đã đổi tên. Bạn có thể đổi tiếp sau 7 ngày."
+                                editName = false
+                            }.addOnFailureListener { error ->
+                                profileMessage = error.message ?: "Không thể đổi tên."
+                            }
+                        }
+                    }
+                ) { Text("Lưu tên") }
+            },
+            dismissButton = { TextButton(onClick = { editName = false }) { Text("Đóng") } }
+        )
     }
 
     if (editBio) {
