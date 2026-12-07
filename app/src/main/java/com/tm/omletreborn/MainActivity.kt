@@ -452,6 +452,7 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
     var searchSequence by remember { mutableStateOf(0) }
     val searchPrefix = remember(query) { normalizeUsernameForSearch(query) }
     var friends by remember { mutableStateOf<List<ChatFriend>>(emptyList()) }
+    var friendPresence by remember { mutableStateOf<Map<String, Pair<Boolean, Long>>>(emptyMap()) }
     var friendOnline by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var requests by remember { mutableStateOf<List<ChatFriend>>(emptyList()) }
     var selected by remember { mutableStateOf<ChatFriend?>(null) }
@@ -537,12 +538,21 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
         val registrations = friends.map { friend ->
             db.collection("userPresence").document(friend.uid).addSnapshotListener { snapshot, _ ->
                 val lastSeen = snapshot?.getTimestamp("lastSeen")?.toDate()?.time ?: 0L
-                val active = snapshot?.getBoolean("online") == true &&
-                    System.currentTimeMillis() - lastSeen < 90_000L
-                friendOnline = friendOnline + (friend.uid to active)
+                friendPresence = friendPresence + (friend.uid to ((snapshot?.getBoolean("online") == true) to lastSeen))
             }
         }
         onDispose { registrations.forEach { it.remove() } }
+    }
+
+    LaunchedEffect(friends, friendPresence) {
+        while (true) {
+            val now = System.currentTimeMillis()
+            friendOnline = friends.associate { friend ->
+                val presence = friendPresence[friend.uid]
+                friend.uid to (presence?.first == true && now - (presence?.second ?: 0L) < 90_000L)
+            }
+            delay(15_000L)
+        }
     }
 
     DisposableEffect(selected?.uid) {
