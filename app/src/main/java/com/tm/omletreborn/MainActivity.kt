@@ -1,6 +1,7 @@
 package com.tm.omletreborn
 
 import android.os.Bundle
+import android.net.Uri
 import android.app.AppOpsManager
 import android.Manifest
 import android.app.Notification
@@ -14,7 +15,6 @@ import android.os.Build
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import coil.compose.AsyncImage
-import com.google.firebase.storage.FirebaseStorage
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
@@ -55,6 +55,13 @@ import com.google.firebase.auth.FirebaseAuth
 import java.text.Normalizer
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+import org.json.JSONObject
 
 private val Navy = Color(0xFF071426)
 private val Panel = Color(0xFF10233D)
@@ -65,6 +72,69 @@ private val PageBg = Color(0xFF050D19)
 
 
 private const val OMLET_NOTIFICATION_CHANNEL = "omlet_updates"
+
+
+private const val CLOUDINARY_CLOUD_NAME = "ds1ujiedl"
+private const val CLOUDINARY_UPLOAD_PRESET = "smpeovoa"
+private const val CLOUDINARY_MAX_IMAGE_BYTES = 10 * 1024 * 1024
+
+/**
+ * Uploads a user-selected image using Cloudinary's unsigned preset.
+ * No API key or API secret is embedded in the Android app.
+ */
+private suspend fun uploadImageToCloudinary(context: Context, uri: Uri): String =
+    withContext(Dispatchers.IO) {
+        val mimeType = context.contentResolver.getType(uri)?.takeIf { it.startsWith("image/") }
+            ?: "image/jpeg"
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: throw IllegalStateException("Không đọc được ảnh đã chọn.")
+        if (bytes.isEmpty()) throw IllegalStateException("Ảnh trống hoặc không đọc được.")
+        if (bytes.size > CLOUDINARY_MAX_IMAGE_BYTES) {
+            throw IllegalStateException("Ảnh quá lớn. Hãy chọn ảnh dưới 10 MB.")
+        }
+
+        val boundary = "----OmletReborn" + UUID.randomUUID().toString().replace("-", "")
+        val connection = (URL("https://api.cloudinary.com/v1_1/$CLOUDINARY_CLOUD_NAME/image/upload")
+            .openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 20_000
+            readTimeout = 45_000
+            setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+        }
+
+        try {
+            DataOutputStream(connection.outputStream).use { output ->
+                fun writeField(name: String, value: String) {
+                    output.writeBytes("--$boundary\r\n")
+                    output.writeBytes("Content-Disposition: form-data; name=\"$name\"\r\n\r\n")
+                    output.write(value.toByteArray(Charsets.UTF_8))
+                    output.writeBytes("\r\n")
+                }
+                writeField("upload_preset", CLOUDINARY_UPLOAD_PRESET)
+                output.writeBytes("--$boundary\r\n")
+                output.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"omlet_${UUID.randomUUID()}.jpg\"\r\n")
+                output.writeBytes("Content-Type: $mimeType\r\n\r\n")
+                output.write(bytes)
+                output.writeBytes("\r\n--$boundary--\r\n")
+                output.flush()
+            }
+
+            val status = connection.responseCode
+            val responseStream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val responseText = responseStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val response = try { JSONObject(responseText) } catch (_: Exception) { JSONObject() }
+            if (status !in 200..299) {
+                val detail = response.optJSONObject("error")?.optString("message")
+                    ?.takeIf { it.isNotBlank() } ?: "HTTP $status"
+                throw IllegalStateException("Cloudinary từ chối tải ảnh: $detail")
+            }
+            response.optString("secure_url").takeIf { it.startsWith("https://") }
+                ?: throw IllegalStateException("Cloudinary không trả về đường dẫn ảnh hợp lệ.")
+        } finally {
+            connection.disconnect()
+        }
+    }
 
 private fun normalizeUsernameForSearch(value: String): String {
     val lower = value.lowercase(Locale.ROOT).replace('đ', 'd')
@@ -442,6 +512,7 @@ private data class ChatFriend(val uid: String, val username: String)
 @Composable
 private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
     val db = remember { FirebaseFirestore.getInstance() }
+    val context = androidx.compose.ui.platform.LocalContext.current
     val me = FirebaseAuth.getInstance().currentUser
     val uid = me?.uid.orEmpty()
     val myName = me?.email?.substringBefore("@").orEmpty()
@@ -459,21 +530,32 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
     var messages by remember { mutableStateOf<List<com.google.firebase.firestore.DocumentSnapshot>>(emptyList()) }
     var draft by remember { mutableStateOf("") }
     var info by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    var uploadingChatImage by remember { mutableStateOf(false) }
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null && selected != null) {
             val target = selected!!
             val cid = listOf(uid, target.uid).sorted().joinToString("_")
-            val ref = FirebaseStorage.getInstance().reference.child("chat/$cid/${java.util.UUID.randomUUID()}.jpg")
-            ref.putFile(uri).continueWithTask { task ->
-                if (!task.isSuccessful) throw (task.exception ?: IllegalStateException("Upload ảnh thất bại"))
-                ref.downloadUrl
-            }.addOnSuccessListener { download ->
-                val conversation = db.collection("conversations").document(cid)
-                conversation.collection("messages").add(mapOf(
-                    "senderUid" to uid, "senderName" to myName, "text" to "",
-                    "imageUrl" to download.toString(), "createdAt" to FieldValue.serverTimestamp()
-                )).addOnFailureListener { info = "Không gửi được ảnh: ${it.message ?: "lỗi không rõ"}" }
-            }.addOnFailureListener { info = "Không tải ảnh lên được. Kiểm tra Firebase Storage: ${it.message ?: "lỗi không rõ"}" }
+            uploadingChatImage = true
+            scope.launch {
+                try {
+                    val imageUrl = uploadImageToCloudinary(context, uri)
+                    val conversation = db.collection("conversations").document(cid)
+                    conversation.collection("messages").add(mapOf(
+                        "senderUid" to uid, "senderName" to myName, "text" to "",
+                        "imageUrl" to imageUrl, "createdAt" to FieldValue.serverTimestamp()
+                    )).addOnSuccessListener {
+                        info = "Đã gửi ảnh."
+                        uploadingChatImage = false
+                    }.addOnFailureListener { error ->
+                        info = "Ảnh đã tải lên nhưng không gửi được: ${error.message ?: "lỗi không rõ"}"
+                        uploadingChatImage = false
+                    }
+                } catch (error: Exception) {
+                    info = error.message ?: "Không tải được ảnh lên Cloudinary."
+                    uploadingChatImage = false
+                }
+            }
         }
     }
 
@@ -1571,19 +1653,28 @@ private fun ProfilePage(
     var showSettings by remember { mutableStateOf(false) }
     var profileTab by remember { mutableStateOf(0) }
     var profileMessage by remember { mutableStateOf("") }
+    val profileScope = rememberCoroutineScope()
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null && uid.isNotBlank()) {
             uploadingAvatar = true
-            val avatarRef = FirebaseStorage.getInstance().reference.child("avatars/$uid/avatar_${System.currentTimeMillis()}.jpg")
-            avatarRef.putFile(uri).continueWithTask { task ->
-                if (!task.isSuccessful) throw (task.exception ?: IllegalStateException("Không tải được ảnh"))
-                avatarRef.downloadUrl
-            }.addOnSuccessListener { download ->
-                val url = download.toString()
-                db.collection("users").document(uid).update("avatarUrl", url)
-                    .addOnSuccessListener { avatarUrl = url; profileMessage = "Đã cập nhật ảnh đại diện."; uploadingAvatar = false }
-                    .addOnFailureListener { profileMessage = "Ảnh đã tải lên nhưng chưa lưu được hồ sơ: ${it.message}"; uploadingAvatar = false }
-            }.addOnFailureListener { profileMessage = "Tải ảnh thất bại: ${it.message ?: "lỗi không rõ"}"; uploadingAvatar = false }
+            profileScope.launch {
+                try {
+                    val url = uploadImageToCloudinary(context, uri)
+                    db.collection("users").document(uid).update("avatarUrl", url)
+                        .addOnSuccessListener {
+                            avatarUrl = url
+                            profileMessage = "Đã cập nhật ảnh đại diện."
+                            uploadingAvatar = false
+                        }
+                        .addOnFailureListener { error ->
+                            profileMessage = "Ảnh đã tải lên nhưng chưa lưu được hồ sơ: ${error.message ?: "lỗi không rõ"}"
+                            uploadingAvatar = false
+                        }
+                } catch (error: Exception) {
+                    profileMessage = error.message ?: "Tải ảnh thất bại."
+                    uploadingAvatar = false
+                }
+            }
         }
     }
 
