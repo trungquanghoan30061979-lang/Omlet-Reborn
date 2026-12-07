@@ -192,8 +192,15 @@ service cloud.firestore {
           && request.resource.data.senderUid == request.auth.uid
           && request.resource.data.text is string
           && request.resource.data.senderName is string
-          && (("text" in request.resource.data && request.resource.data.text is string && request.resource.data.text.size() <= 300)
-            || ("imageUrl" in request.resource.data && request.resource.data.imageUrl is string && request.resource.data.imageUrl.size() > 0));
+          && request.resource.data.text is string
+          && (
+            request.resource.data.text.size() <= 300
+            || (
+              request.resource.data.text.size() == 0
+              && request.resource.data.imageUrl is string
+              && request.resource.data.imageUrl.matches('https://res[.]cloudinary[.]com/ds1ujiedl/image/upload/.*')
+            )
+          );
         allow update, delete: if false;
       }
     }
