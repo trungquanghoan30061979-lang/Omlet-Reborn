@@ -12,6 +12,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
+import coil.compose.AsyncImage
+import com.google.firebase.storage.FirebaseStorage
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
@@ -418,6 +421,23 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
     var messages by remember { mutableStateOf<List<com.google.firebase.firestore.DocumentSnapshot>>(emptyList()) }
     var draft by remember { mutableStateOf("") }
     var info by remember { mutableStateOf("") }
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null && selected != null) {
+            val target = selected!!
+            val cid = listOf(uid, target.uid).sorted().joinToString("_")
+            val ref = FirebaseStorage.getInstance().reference.child("chat/$cid/${java.util.UUID.randomUUID()}.jpg")
+            ref.putFile(uri).continueWithTask { task ->
+                if (!task.isSuccessful) throw (task.exception ?: IllegalStateException("Upload ảnh thất bại"))
+                ref.downloadUrl
+            }.addOnSuccessListener { download ->
+                val conversation = db.collection("conversations").document(cid)
+                conversation.collection("messages").add(mapOf(
+                    "senderUid" to uid, "senderName" to myName, "text" to "",
+                    "imageUrl" to download.toString(), "createdAt" to FieldValue.serverTimestamp()
+                )).addOnFailureListener { info = "Không gửi được ảnh: ${it.message ?: "lỗi không rõ"}" }
+            }.addOnFailureListener { info = "Không tải ảnh lên được. Kiểm tra Firebase Storage: ${it.message ?: "lỗi không rõ"}" }
+        }
+    }
 
     DisposableEffect(uid) {
         if (!signedIn || uid.isBlank()) { onDispose { } }
@@ -634,12 +654,11 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
             val person=selected!!
             Column(
                 Modifier.fillMaxSize()
-                    .background(Color(0xFF030B16), RoundedCornerShape(22.dp))
-                    .border(1.dp, Color(0xFF0E314C), RoundedCornerShape(22.dp))
+                    .background(Color(0xFF030B16))
             ) {
                 Row(
                     Modifier.fillMaxWidth()
-                        .background(Color(0xFF071729), RoundedCornerShape(topStart=22.dp, topEnd=22.dp))
+                        .background(Color(0xFF071729))
                         .padding(horizontal=12.dp, vertical=13.dp),
                     verticalAlignment=Alignment.CenterVertically
                 ) {
@@ -654,14 +673,14 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
                         Icon(Icons.Default.Person, null, tint=Color.White, modifier=Modifier.size(36.dp))
                         Box(
                             Modifier.align(Alignment.BottomEnd).size(15.dp)
-                                .background(Color(0xFF16ED52),CircleShape)
+                                .background(Color(0xFF738092),CircleShape)
                                 .border(2.dp,Color(0xFF071729),CircleShape)
                         )
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(person.username.uppercase(),color=Color.White,fontSize=20.sp,fontWeight=FontWeight.Black)
-                        Text("ĐANG KẾT NỐI",color=Color(0xFF30DDEB),fontSize=10.sp,letterSpacing=1.5.sp)
+                        Text("TRẠNG THÁI CHƯA XÁC ĐỊNH",color=Muted,fontSize=9.sp,letterSpacing=1.sp)
                     }
                     IconButton(onClick={ info="Cuộc trò chuyện với ${person.username}" }) {
                         Icon(Icons.Default.Info,null,tint=Color(0xFF43B9FF),modifier=Modifier.size(27.dp))
@@ -692,12 +711,19 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
                                     .border(1.dp,Color.White.copy(alpha=.10f),RoundedCornerShape(25.dp))
                                     .padding(horizontal=19.dp,vertical=13.dp)
                             ) {
-                                Text(body,color=Color.White,fontSize=16.sp,fontWeight=FontWeight.Bold)
                                 Text(
                                     if(mine) "BẠN" else (doc.getString("senderName") ?: person.username).uppercase(),
                                     color=Color.White.copy(alpha=.72f),fontSize=9.sp,
-                                    modifier=Modifier.padding(top=5.dp)
+                                    modifier=Modifier.padding(bottom=6.dp)
                                 )
+                                if (doc.getString("imageUrl") != null) {
+                                    AsyncImage(
+                                        model = doc.getString("imageUrl"),
+                                        contentDescription = "Ảnh được gửi trong chat",
+                                        modifier = Modifier.widthIn(max = 235.dp).heightIn(max = 260.dp)
+                                    )
+                                }
+                                if (body.isNotBlank()) Text(body,color=Color.White,fontSize=16.sp,fontWeight=FontWeight.Bold)
                             }
                         }
                     }
@@ -708,7 +734,7 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
                         .padding(horizontal=9.dp,vertical=10.dp),
                     verticalAlignment=Alignment.CenterVertically
                 ) {
-                    IconButton(onClick={ info="Tính năng gửi ảnh sẽ được bổ sung sau." }) {
+                    IconButton(onClick={ imagePicker.launch("image/*") }) {
                         Icon(Icons.Default.Image,null,tint=Color(0xFF18D9E8),modifier=Modifier.size(29.dp))
                     }
                     OutlinedTextField(
@@ -750,7 +776,18 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
                     ) {
                         Icon(Icons.Default.Send,null,tint=Color(0xFF21E6F0),modifier=Modifier.size(29.dp))
                     }
-                    IconButton(onClick={ draft="HI" }) {
+                    IconButton(onClick={
+                        val cid=listOf(uid,person.uid).sorted().joinToString("_")
+                        val convo=db.collection("conversations").document(cid)
+                        convo.set(
+                            mapOf("memberUids" to listOf(uid,person.uid).sorted(),"memberNames" to mapOf(uid to myName,person.uid to person.username)),
+                            com.google.firebase.firestore.SetOptions.merge()
+                        ).continueWithTask {
+                            convo.collection("messages").add(mapOf(
+                                "senderUid" to uid,"senderName" to myName,"text" to "👍","createdAt" to FieldValue.serverTimestamp()
+                            ))
+                        }.addOnFailureListener { info="Không gửi được 👍: ${it.message ?: "lỗi không rõ"}" }
+                    }) {
                         Icon(Icons.Default.ThumbUp,null,tint=Color(0xFF18D3E7),modifier=Modifier.size(26.dp))
                     }
                 }
