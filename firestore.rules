@@ -10,7 +10,8 @@ service cloud.firestore {
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.username is string
         && request.resource.data.authEmail is string;
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
     }
     // Public searchable directory contains only username metadata, never auth emails.
     match /userDirectory/{usernameKey} {
@@ -24,6 +25,16 @@ service cloud.firestore {
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.username is string
         && request.resource.data.usernameSearch is string;
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+    match /userPresence/{uid} {
+      // Signed-in users may read presence; only the account owner can publish it.
+      allow get, list: if signedIn();
+      allow create, update: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.uid == uid
+        && request.resource.data.online is bool
+        && request.resource.data.lastSeen == request.time;
       allow delete: if false;
     }
     match /users/{uid} {
@@ -31,7 +42,23 @@ service cloud.firestore {
         && request.resource.data.uid == uid
         && request.resource.data.username is string;
       allow read: if signedIn() && request.auth.uid == uid;
-      allow update: if signedIn() && request.auth.uid == uid;
+      allow update: if signedIn()
+        && request.auth.uid == uid
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['username'])
+          || (
+            request.resource.data.username is string
+            && request.resource.data.lastUsernameChangeAt == request.time
+            && (
+              !('lastUsernameChangeAt' in resource.data)
+              || resource.data.lastUsernameChangeAt <= request.time - duration.value(7, 'd')
+            )
+          )
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['lastUsernameChangeAt'])
+          || request.resource.data.diff(resource.data).affectedKeys().hasAny(['username'])
+        );
       allow delete: if false;
 
       // A user's friend index is private to that user. Entries are only
