@@ -193,6 +193,19 @@ fun OmletApp(openNotificationsInitially: Boolean = false) {
     var unreadNotifications by remember { mutableStateOf(0) }
     val currentUid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
 
+    DisposableEffect(signedIn, currentUid) {
+        if (signedIn && currentUid.isNotBlank()) {
+            FirebaseFirestore.getInstance().collection("userPresence").document(currentUid)
+                .set(mapOf("uid" to currentUid, "online" to true, "lastSeen" to FieldValue.serverTimestamp()),
+                    com.google.firebase.firestore.SetOptions.merge())
+            onDispose {
+                FirebaseFirestore.getInstance().collection("userPresence").document(currentUid)
+                    .set(mapOf("uid" to currentUid, "online" to false, "lastSeen" to FieldValue.serverTimestamp()),
+                        com.google.firebase.firestore.SetOptions.merge())
+            }
+        } else onDispose { }
+    }
+
     LaunchedEffect(authReady) {
         if (authReady) {
             val user = FirebaseAuth.getInstance().currentUser
