@@ -126,6 +126,13 @@ private fun showOmletSystemNotification(context: Context, title: String, body: S
 
 class MainActivity : ComponentActivity() {
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private val presenceHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val presenceHeartbeat = object : Runnable {
+        override fun run() {
+            updatePresence(true)
+            presenceHandler.postDelayed(this, 30_000L)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -145,6 +152,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         updatePresence(true)
+        presenceHandler.removeCallbacks(presenceHeartbeat)
+        presenceHandler.postDelayed(presenceHeartbeat, 30_000L)
         // Bong bóng luôn nổi trên các ứng dụng khác; không cần quyền Usage Access.
         if (android.provider.Settings.canDrawOverlays(this)) {
             val serviceIntent = android.content.Intent(this, ChatBubbleService::class.java)
@@ -154,6 +163,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        presenceHandler.removeCallbacks(presenceHeartbeat)
         updatePresence(false)
         super.onPause()
     }
@@ -429,6 +439,7 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
     var searchSequence by remember { mutableStateOf(0) }
     val searchPrefix = remember(query) { normalizeUsernameForSearch(query) }
     var friends by remember { mutableStateOf<List<ChatFriend>>(emptyList()) }
+    var friendOnline by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var requests by remember { mutableStateOf<List<ChatFriend>>(emptyList()) }
     var selected by remember { mutableStateOf<ChatFriend?>(null) }
     var messages by remember { mutableStateOf<List<com.google.firebase.firestore.DocumentSnapshot>>(emptyList()) }
@@ -507,6 +518,18 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
                     searchError = "Lỗi tìm kiếm: " + (error.message ?: error.javaClass.simpleName)
                 }
             }
+    }
+
+    DisposableEffect(friends) {
+        val registrations = friends.map { friend ->
+            db.collection("userPresence").document(friend.uid).addSnapshotListener { snapshot, _ ->
+                val lastSeen = snapshot?.getTimestamp("lastSeen")?.toDate()?.time ?: 0L
+                val active = snapshot?.getBoolean("online") == true &&
+                    System.currentTimeMillis() - lastSeen < 90_000L
+                friendOnline = friendOnline + (friend.uid to active)
+            }
+        }
+        onDispose { registrations.forEach { it.remove() } }
     }
 
     DisposableEffect(selected?.uid) {
@@ -658,7 +681,12 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
                     Row(Modifier.fillMaxWidth().background(Panel,RoundedCornerShape(12.dp)).padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
                         Icon(Icons.Default.AccountCircle,null,tint=Cyan)
                         Spacer(Modifier.width(10.dp))
-                        Text(person.username,Modifier.weight(1f),color=Color.White,fontWeight=FontWeight.Bold)
+                        Column(Modifier.weight(1f)) {
+                            Text(person.username,color=Color.White,fontWeight=FontWeight.Bold)
+                            Text(if(friendOnline[person.uid] == true) "● ĐANG HOẠT ĐỘNG" else "● NGOẠI TUYẾN",
+                                color=if(friendOnline[person.uid] == true) Color(0xFF45D483) else Muted,
+                                fontSize=9.sp,fontWeight=FontWeight.Bold)
+                        }
                         TextButton(onClick={ selected=person }) { Text("Chat") }
                     }
                 }
@@ -686,14 +714,16 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
                         Icon(Icons.Default.Person, null, tint=Color.White, modifier=Modifier.size(36.dp))
                         Box(
                             Modifier.align(Alignment.BottomEnd).size(15.dp)
-                                .background(Color(0xFF738092),CircleShape)
+                                .background(if(friendOnline[person.uid] == true) Color(0xFF35D36F) else Color(0xFF738092),CircleShape)
                                 .border(2.dp,Color(0xFF071729),CircleShape)
                         )
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(person.username.uppercase(),color=Color.White,fontSize=20.sp,fontWeight=FontWeight.Black)
-                        Text("TRẠNG THÁI CHƯA XÁC ĐỊNH",color=Muted,fontSize=9.sp,letterSpacing=1.sp)
+                        Text(if(friendOnline[person.uid] == true) "ĐANG HOẠT ĐỘNG" else "ĐANG NGOẠI TUYẾN",
+                            color=if(friendOnline[person.uid] == true) Color(0xFF45D483) else Muted,
+                            fontSize=9.sp,letterSpacing=1.sp)
                     }
                     IconButton(onClick={ info="Cuộc trò chuyện với ${person.username}" }) {
                         Icon(Icons.Default.Info,null,tint=Color(0xFF43B9FF),modifier=Modifier.size(27.dp))
