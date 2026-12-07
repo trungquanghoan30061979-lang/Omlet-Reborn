@@ -653,6 +653,11 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
     var requests by remember { mutableStateOf<List<ChatFriend>>(emptyList()) }
     var selected by remember { mutableStateOf<ChatFriend?>(null) }
     LaunchedEffect(selected?.uid) { onConversationOpenChange(selected != null) }
+    DisposableEffect(Unit) { onDispose { onConversationOpenChange(false) } }
+    androidx.activity.compose.BackHandler(enabled = selected != null) {
+        selected = null
+        onConversationOpenChange(false)
+    }
     var messages by remember { mutableStateOf<List<com.google.firebase.firestore.DocumentSnapshot>>(emptyList()) }
     var draft by remember { mutableStateOf("") }
     var info by remember { mutableStateOf("") }
@@ -667,10 +672,16 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                 try {
                     val imageUrl = uploadImageToCloudinary(context, uri)
                     val conversation = db.collection("conversations").document(cid)
-                    conversation.collection("messages").add(mapOf(
-                        "senderUid" to uid, "senderName" to myName, "text" to "",
-                        "imageUrl" to imageUrl, "createdAt" to FieldValue.serverTimestamp()
-                    )).addOnSuccessListener {
+                    val memberIds = listOf(uid, target.uid).sorted()
+                    conversation.set(
+                        mapOf("memberUids" to memberIds, "memberNames" to mapOf(uid to myName, target.uid to target.username)),
+                        com.google.firebase.firestore.SetOptions.merge()
+                    ).continueWithTask {
+                        conversation.collection("messages").add(mapOf(
+                            "senderUid" to uid, "senderName" to myName, "text" to "",
+                            "imageUrl" to imageUrl, "createdAt" to FieldValue.serverTimestamp()
+                        ))
+                    }.addOnSuccessListener {
                         info = "Đã gửi ảnh."
                         uploadingChatImage = false
                     }.addOnFailureListener { error ->
@@ -918,7 +929,10 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                                 color=if(friendOnline[person.uid] == true) Color(0xFF45D483) else Muted,
                                 fontSize=9.sp,fontWeight=FontWeight.Bold)
                         }
-                        TextButton(onClick={ selected=person }) { Text("Chat") }
+                        TextButton(onClick={
+                            selected=person
+                            onConversationOpenChange(true)
+                        }) { Text("Chat") }
                     }
                 }
             }
@@ -934,7 +948,7 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                         .padding(horizontal=12.dp, vertical=13.dp),
                     verticalAlignment=Alignment.CenterVertically
                 ) {
-                    IconButton(onClick={ selected=null }) {
+                    IconButton(onClick={ selected=null; onConversationOpenChange(false) }) {
                         Icon(Icons.Default.ArrowBack, null, tint=Color.White)
                     }
                     Box(
@@ -2076,20 +2090,22 @@ private fun ProfilePage(
                 profileScope.launch {
                     try {
                         val url = uploadAvatarBitmapToCloudinary(cropped)
-                        db.collection("users").document(uid).update("avatarUrl", url)
-                            .addOnSuccessListener {
+                        db.collection("users").document(uid).set(
+                            mapOf("uid" to uid, "avatarUrl" to url),
+                            com.google.firebase.firestore.SetOptions.merge()
+                        ).addOnSuccessListener {
                                 avatarUrl = url
                                 profileMessage = "Đã cập nhật ảnh đại diện."
                                 uploadingAvatar = false
                                 cropped.recycle()
                             }
                             .addOnFailureListener { error ->
-                                profileMessage = "Ảnh đã tải lên nhưng chưa lưu được hồ sơ: ${error.message ?: "lỗi không rõ"}"
+                                profileMessage = "Cloudinary đã nhận ảnh nhưng Firestore không lưu được avatar: ${error.message ?: error.javaClass.simpleName}"
                                 uploadingAvatar = false
                                 cropped.recycle()
                             }
                     } catch (error: Exception) {
-                        profileMessage = error.message ?: "Tải ảnh đại diện thất bại."
+                        profileMessage = error.message ?: "Tải ảnh đại diện lên Cloudinary thất bại."
                         uploadingAvatar = false
                         cropped.recycle()
                     }
