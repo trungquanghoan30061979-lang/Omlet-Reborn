@@ -58,6 +58,13 @@ service cloud.firestore {
         && (
           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['lastUsernameChangeAt'])
           || request.resource.data.diff(resource.data).affectedKeys().hasAny(['username'])
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['avatarUrl'])
+          || (
+            request.resource.data.avatarUrl is string
+            && request.resource.data.avatarUrl.matches('https://res[.]cloudinary[.]com/ds1ujiedl/image/upload/.*')
+          )
         );
       allow delete: if false;
 
@@ -194,7 +201,7 @@ service cloud.firestore {
           && request.resource.data.senderName is string
           && request.resource.data.text is string
           && (
-            request.resource.data.text.size() <= 300
+            (request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 300)
             || (
               request.resource.data.text.size() == 0
               && request.resource.data.imageUrl is string
