@@ -365,6 +365,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun OmletApp(openNotificationsInitially: Boolean = false) {
+    var chatConversationOpen by remember { mutableStateOf(false) }
     var page by remember {
         mutableStateOf(
             when {
@@ -449,7 +450,7 @@ fun OmletApp(openNotificationsInitially: Boolean = false) {
     ) {
         Surface(Modifier.fillMaxSize(), color = PageBg) {
             Column(Modifier.fillMaxSize()) {
-                if (page != "chat") Row(
+                if (!(page == "chat" && chatConversationOpen)) Row(
                     Modifier.fillMaxWidth()
                         .background(Navy)
                         .padding(horizontal = 18.dp, vertical = 12.dp),
@@ -506,7 +507,7 @@ fun OmletApp(openNotificationsInitially: Boolean = false) {
                             }
                         )
                         "rooms" -> RoomsPage(signedIn, userEmail, { page = "login" })
-                        "chat" -> ChatPage(signedIn, { page = "login" })
+                        "chat" -> ChatPage(signedIn, { page = "login" }, { chatConversationOpen = it })
                         "notifications" -> NotificationsPage(signedIn, { page = "login" }, { page = "chat" })
                         "profile" -> ProfilePage(signedIn, userEmail, authReady,
                             { page = "login" }, {
@@ -519,7 +520,7 @@ fun OmletApp(openNotificationsInitially: Boolean = false) {
                     }
                 }
 
-                if (page != "chat") Row(
+                if (!(page == "chat" && chatConversationOpen)) Row(
                     Modifier.fillMaxWidth()
                         .background(Navy)
                         .border(width = 1.dp, color = Color(0xFF132B4A))
@@ -634,7 +635,7 @@ private fun HomePage(onExplore: () -> Unit) {
 private data class ChatFriend(val uid: String, val username: String)
 
 @Composable
-private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
+private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenChange: (Boolean) -> Unit) {
     val db = remember { FirebaseFirestore.getInstance() }
     val context = androidx.compose.ui.platform.LocalContext.current
     val me = FirebaseAuth.getInstance().currentUser
@@ -651,6 +652,7 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
     var friendOnline by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var requests by remember { mutableStateOf<List<ChatFriend>>(emptyList()) }
     var selected by remember { mutableStateOf<ChatFriend?>(null) }
+    LaunchedEffect(selected?.uid) { onConversationOpenChange(selected != null) }
     var messages by remember { mutableStateOf<List<com.google.firebase.firestore.DocumentSnapshot>>(emptyList()) }
     var draft by remember { mutableStateOf("") }
     var info by remember { mutableStateOf("") }
