@@ -10,7 +10,15 @@ service cloud.firestore {
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.username is string
         && request.resource.data.authEmail is string;
-      allow update: if false;
+      // Reclaim a username only when its previous profile document has been
+      // removed. This prevents taking a name from an account that still exists.
+      allow update: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.username is string
+        && request.resource.data.authEmail is string
+        && resource.data.uid is string
+        && resource.data.uid != request.auth.uid
+        && !exists(/databases/$(database)/documents/users/$(resource.data.uid));
       allow delete: if signedIn() && resource.data.uid == request.auth.uid;
     }
     // Public searchable directory contains only username metadata, never auth emails.
@@ -21,10 +29,16 @@ service cloud.firestore {
         && request.resource.data.username is string
         && request.resource.data.usernameSearch is string;
       allow update: if signedIn()
-        && resource.data.uid == request.auth.uid
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.username is string
-        && request.resource.data.usernameSearch is string;
+        && request.resource.data.usernameSearch is string
+        && (
+          resource.data.uid == request.auth.uid
+          || (
+            resource.data.uid is string
+            && !exists(/databases/$(database)/documents/users/$(resource.data.uid))
+          )
+        );
       allow delete: if signedIn() && resource.data.uid == request.auth.uid;
     }
     match /userPresence/{uid} {
