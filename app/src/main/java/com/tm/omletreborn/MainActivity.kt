@@ -58,6 +58,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import java.io.DataOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
@@ -876,13 +877,23 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
                         }
                     }
                 }
-                Row(
+                Column(
                     Modifier.fillMaxWidth()
                         .background(Color(0xFF061525),RoundedCornerShape(bottomStart=22.dp,bottomEnd=22.dp))
-                        .padding(horizontal=9.dp,vertical=10.dp),
-                    verticalAlignment=Alignment.CenterVertically
                 ) {
-                    IconButton(onClick={ imagePicker.launch("image/*") }) {
+                    if (uploadingChatImage) {
+                        LinearProgressIndicator(
+                            Modifier.fillMaxWidth(),
+                            color = Cyan,
+                            trackColor = Panel
+                        )
+                        Text("Đang tải ảnh lên...", color = Cyan, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal=9.dp,vertical=10.dp),
+                        verticalAlignment=Alignment.CenterVertically
+                    ) {
+                    IconButton(enabled = !uploadingChatImage, onClick={ imagePicker.launch("image/*") }) {
                         Icon(Icons.Default.Image,null,tint=Color(0xFF18D9E8),modifier=Modifier.size(29.dp))
                     }
                     OutlinedTextField(
@@ -937,6 +948,7 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit) {
                         }.addOnFailureListener { info="Không gửi được 👍: ${it.message ?: "lỗi không rõ"}" }
                     }) {
                         Icon(Icons.Default.ThumbUp,null,tint=Color(0xFF18D3E7),modifier=Modifier.size(26.dp))
+                    }
                     }
                 }
             }
