@@ -1774,8 +1774,9 @@ private fun ProfilePage(
                 TextButton(enabled = canRename && newName.trim().length in 3..20,
                     onClick = {
                         val chosen = newName.trim()
-                        val oldKey = normalizeUsernameForSearch(displayName)
-                        val newKey = normalizeUsernameForSearch(chosen)
+                        // Username document IDs use lowercase raw usernames, matching registration/login.
+                        val oldKey = displayName.lowercase(Locale.ROOT)
+                        val newKey = chosen.lowercase(Locale.ROOT)
                         if (newKey.isBlank() || chosen.length !in 3..20) {
                             profileMessage = "Tên phải có 3–20 ký tự."
                         } else if (newKey == oldKey) {
