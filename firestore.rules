@@ -41,6 +41,25 @@ service cloud.firestore {
         );
       allow delete: if signedIn() && resource.data.uid == request.auth.uid;
     }
+    // Public, non-sensitive profile data used by friend lists and chat avatars.
+    // Authentication emails and private account fields stay in /users/{uid}.
+    match /userProfiles/{uid} {
+      allow get, list: if signedIn();
+      allow create, update: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.uid == uid
+        && request.resource.data.username is string
+        && request.resource.data.username.size() >= 3
+        && request.resource.data.username.size() <= 20
+        && request.resource.data.avatarUrl is string
+        && (
+          request.resource.data.avatarUrl == ''
+          || request.resource.data.avatarUrl.matches('https://res[.]cloudinary[.]com/ds1ujedl/image/upload/.*')
+        )
+        && request.resource.data.bio is string
+        && request.resource.data.bio.size() <= 160;
+      allow delete: if false;
+    }
     match /userPresence/{uid} {
       // Signed-in users may read presence; only the account owner can publish it.
       allow get, list: if signedIn();
