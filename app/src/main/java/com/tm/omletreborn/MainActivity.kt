@@ -1925,6 +1925,12 @@ private fun ProfilePage(
                     displayName = doc.getString("username") ?: displayName
                     bio = doc.getString("bio").orEmpty()
                     avatarUrl = doc.getString("avatarUrl").orEmpty()
+                    // Migrate existing accounts into the safe public profile collection on next profile visit.
+                    db.collection("userProfiles").document(uid).set(
+                        mapOf("uid" to uid, "username" to displayName, "avatarUrl" to avatarUrl,
+                            "bio" to bio, "updatedAt" to FieldValue.serverTimestamp()),
+                        com.google.firebase.firestore.SetOptions.merge()
+                    )
                     val changedAt = doc.getTimestamp("lastUsernameChangeAt")
                     nameCooldownUntil = changedAt?.toDate()?.time?.plus(7L * 24L * 60L * 60L * 1000L)
                 }
@@ -2215,23 +2221,27 @@ private fun ProfilePage(
                             mapOf("uid" to uid, "avatarUrl" to url),
                             com.google.firebase.firestore.SetOptions.merge()
                         ).addOnSuccessListener {
-                                db.collection("userProfiles").document(uid).set(
-                                    mapOf("uid" to uid, "username" to displayName, "avatarUrl" to url,
-                                        "bio" to bio, "updatedAt" to FieldValue.serverTimestamp()),
-                                    com.google.firebase.firestore.SetOptions.merge()
-                                )
+                            db.collection("userProfiles").document(uid).set(
+                                mapOf("uid" to uid, "username" to displayName, "avatarUrl" to url,
+                                    "bio" to bio, "updatedAt" to FieldValue.serverTimestamp()),
+                                com.google.firebase.firestore.SetOptions.merge()
+                            ).addOnSuccessListener {
                                 avatarUrl = url
                                 profileMessage = "Đã cập nhật ảnh đại diện thành công."
                                 android.widget.Toast.makeText(context, "Đã cập nhật ảnh đại diện!", android.widget.Toast.LENGTH_LONG).show()
                                 uploadingAvatar = false
                                 cropped.recycle()
-                            }
-                            .addOnFailureListener { error ->
-                                profileMessage = "Cloudinary đã tải ảnh lên nhưng Firestore không lưu được: ${error.message ?: error.javaClass.simpleName}"
-                                android.widget.Toast.makeText(context, "Lưu ảnh vào hồ sơ thất bại.", android.widget.Toast.LENGTH_LONG).show()
+                            }.addOnFailureListener { error ->
+                                profileMessage = "Ảnh đã lên Cloudinary và hồ sơ riêng, nhưng không đồng bộ được hồ sơ công khai: ${error.message ?: error.javaClass.simpleName}"
                                 uploadingAvatar = false
                                 cropped.recycle()
                             }
+                        }.addOnFailureListener { error ->
+                            profileMessage = "Cloudinary đã tải ảnh lên nhưng Firestore không lưu được: ${error.message ?: error.javaClass.simpleName}"
+                            android.widget.Toast.makeText(context, "Lưu ảnh vào hồ sơ thất bại.", android.widget.Toast.LENGTH_LONG).show()
+                            uploadingAvatar = false
+                            cropped.recycle()
+                        }
                     } catch (error: Exception) {
                         val detail = error.message ?: error.javaClass.simpleName
                         profileMessage = "Tải ảnh thất bại: $detail"
