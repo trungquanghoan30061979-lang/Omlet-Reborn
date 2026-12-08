@@ -77,7 +77,7 @@ service cloud.firestore {
           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['avatarUrl'])
           || (
             request.resource.data.avatarUrl is string
-            && request.resource.data.avatarUrl.matches('https://res[.]cloudinary[.]com/ds1ujiedl/image/upload/.*')
+            && request.resource.data.avatarUrl.matches('https://res[.]cloudinary[.]com/ds1ujedl/image/upload/.*')
           )
         );
       allow delete: if false;
@@ -219,7 +219,7 @@ service cloud.firestore {
             || (
               request.resource.data.text.size() == 0
               && request.resource.data.imageUrl is string
-              && request.resource.data.imageUrl.matches('https://res[.]cloudinary[.]com/ds1ujiedl/image/upload/.*')
+              && request.resource.data.imageUrl.matches('https://res[.]cloudinary[.]com/ds1ujedl/image/upload/.*')
             )
           );
         allow update, delete: if false;
