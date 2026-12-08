@@ -1813,7 +1813,10 @@ private fun ProfilePage(
                         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
                     }
                     if (bitmap == null) profileMessage = "Không đọc được ảnh đã chọn."
-                    else pendingAvatarBitmap = bitmap
+                    else {
+                        pendingAvatarBitmap = bitmap
+                        profileMessage = ""
+                    }
                 } catch (error: Exception) {
                     profileMessage = error.message ?: "Không mở được ảnh."
                 }
@@ -1977,7 +1980,6 @@ private fun ProfilePage(
                     ) { Text("Tải lên") }
                 }
             }
-            if (profileMessage.isNotBlank()) Text(profileMessage, color = Cyan, fontSize = 12.sp)
         }
     }
 
@@ -2079,6 +2081,22 @@ private fun ProfilePage(
         )
     }
 
+    if (profileMessage.isNotBlank()) {
+        AlertDialog(
+            onDismissRequest = { if (!uploadingAvatar) profileMessage = "" },
+            title = { Text(if (uploadingAvatar) "Đang tải ảnh" else "Trạng thái ảnh đại diện") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (uploadingAvatar) CircularProgressIndicator(color = Cyan)
+                    Text(profileMessage)
+                }
+            },
+            confirmButton = {
+                if (!uploadingAvatar) TextButton(onClick = { profileMessage = "" }) { Text("Đóng") }
+            }
+        )
+    }
+
     if (pendingAvatarBitmap != null) {
         AvatarCropDialog(
             source = pendingAvatarBitmap!!,
@@ -2086,6 +2104,8 @@ private fun ProfilePage(
             onConfirm = { cropped ->
                 pendingAvatarBitmap = null
                 uploadingAvatar = true
+                profileMessage = "Đang tải ảnh đại diện lên Cloudinary..."
+                android.widget.Toast.makeText(context, "Đang tải ảnh đại diện...", android.widget.Toast.LENGTH_SHORT).show()
                 profileScope.launch {
                     try {
                         val url = uploadAvatarBitmapToCloudinary(cropped)
@@ -2094,17 +2114,21 @@ private fun ProfilePage(
                             com.google.firebase.firestore.SetOptions.merge()
                         ).addOnSuccessListener {
                                 avatarUrl = url
-                                profileMessage = "Đã cập nhật ảnh đại diện."
+                                profileMessage = "Đã cập nhật ảnh đại diện thành công."
+                                android.widget.Toast.makeText(context, "Đã cập nhật ảnh đại diện!", android.widget.Toast.LENGTH_LONG).show()
                                 uploadingAvatar = false
                                 cropped.recycle()
                             }
                             .addOnFailureListener { error ->
-                                profileMessage = "Cloudinary đã nhận ảnh nhưng Firestore không lưu được avatar: ${error.message ?: error.javaClass.simpleName}"
+                                profileMessage = "Cloudinary đã tải ảnh lên nhưng Firestore không lưu được: ${error.message ?: error.javaClass.simpleName}"
+                                android.widget.Toast.makeText(context, "Lưu ảnh vào hồ sơ thất bại.", android.widget.Toast.LENGTH_LONG).show()
                                 uploadingAvatar = false
                                 cropped.recycle()
                             }
                     } catch (error: Exception) {
-                        profileMessage = error.message ?: "Tải ảnh đại diện lên Cloudinary thất bại."
+                        val detail = error.message ?: error.javaClass.simpleName
+                        profileMessage = "Tải ảnh thất bại: $detail"
+                        android.widget.Toast.makeText(context, "Tải ảnh thất bại: $detail", android.widget.Toast.LENGTH_LONG).show()
                         uploadingAvatar = false
                         cropped.recycle()
                     }
