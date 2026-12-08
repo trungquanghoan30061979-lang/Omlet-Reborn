@@ -80,7 +80,7 @@ private val PageBg = Color(0xFF050D19)
 private const val OMLET_NOTIFICATION_CHANNEL = "omlet_updates"
 
 
-private const val CLOUDINARY_CLOUD_NAME = "ds1ujiedl"
+private const val CLOUDINARY_CLOUD_NAME = "ds1ujedl"
 private const val CLOUDINARY_UPLOAD_PRESET = "smpeovoa"
 private const val CLOUDINARY_MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
