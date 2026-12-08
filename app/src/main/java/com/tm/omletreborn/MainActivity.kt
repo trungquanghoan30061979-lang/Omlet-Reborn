@@ -651,6 +651,9 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
     var friendOnline by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var requests by remember { mutableStateOf<List<ChatFriend>>(emptyList()) }
     var selected by remember { mutableStateOf<ChatFriend?>(null) }
+    var viewingProfile by remember { mutableStateOf<ChatFriend?>(null) }
+    var viewedProfileData by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var friendProfiles by remember { mutableStateOf<Map<String, Map<String, String>>>(emptyMap()) }
     LaunchedEffect(selected?.uid) { onConversationOpenChange(selected != null) }
     DisposableEffect(Unit) { onDispose { onConversationOpenChange(false) } }
     androidx.activity.compose.BackHandler(enabled = selected != null) {
@@ -753,13 +756,44 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
     }
 
     DisposableEffect(friends) {
-        val registrations = friends.map { friend ->
-            db.collection("userPresence").document(friend.uid).addSnapshotListener { snapshot, _ ->
-                val lastSeen = snapshot?.getTimestamp("lastSeen")?.toDate()?.time ?: 0L
-                friendPresence = friendPresence + (friend.uid to ((snapshot?.getBoolean("online") == true) to lastSeen))
-            }
+        val registrations = friends.flatMap { friend ->
+            listOf(
+                db.collection("userPresence").document(friend.uid).addSnapshotListener { snapshot, _ ->
+                    val lastSeen = snapshot?.getTimestamp("lastSeen")?.toDate()?.time ?: 0L
+                    friendPresence = friendPresence + (friend.uid to ((snapshot?.getBoolean("online") == true) to lastSeen))
+                },
+                db.collection("userProfiles").document(friend.uid).addSnapshotListener { snapshot, _ ->
+                    if (snapshot != null && snapshot.exists()) {
+                        friendProfiles = friendProfiles + (friend.uid to mapOf(
+                            "username" to (snapshot.getString("username") ?: friend.username),
+                            "avatarUrl" to snapshot.getString("avatarUrl").orEmpty(),
+                            "bio" to snapshot.getString("bio").orEmpty()
+                        ))
+                    }
+                }
+            )
         }
         onDispose { registrations.forEach { it.remove() } }
+    }
+
+    DisposableEffect(viewingProfile?.uid) {
+        val target = viewingProfile
+        if (target == null) {
+            viewedProfileData = emptyMap()
+            onDispose { }
+        } else {
+            val registration = db.collection("userProfiles").document(target.uid)
+                .addSnapshotListener { snapshot, error ->
+                    if (error == null && snapshot != null && snapshot.exists()) {
+                        viewedProfileData = mapOf(
+                            "username" to (snapshot.getString("username") ?: target.username),
+                            "avatarUrl" to snapshot.getString("avatarUrl").orEmpty(),
+                            "bio" to snapshot.getString("bio").orEmpty()
+                        )
+                    }
+                }
+            onDispose { registration.remove() }
+        }
     }
 
     LaunchedEffect(friends, friendPresence) {
@@ -826,8 +860,13 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                                 .padding(horizontal = 11.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(Modifier.size(38.dp).background(Blue.copy(alpha = .20f), CircleShape), contentAlignment = Alignment.Center) {
-                                Icon(Icons.Default.Person, null, tint = Cyan)
+                            Box(Modifier.size(38.dp).background(Blue.copy(alpha = .20f), CircleShape)
+                                .clip(CircleShape).clickable { viewingProfile = person }, contentAlignment = Alignment.Center) {
+                                val avatar = friendProfiles[person.uid]?.get("avatarUrl").orEmpty()
+                                if (avatar.isNotBlank()) AsyncImage(
+                                    model = avatar, contentDescription = "Ảnh đại diện",
+                                    modifier = Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                                ) else Icon(Icons.Default.Person, null, tint = Cyan)
                             }
                             Spacer(Modifier.width(10.dp))
                             Text(person.username, Modifier.weight(1f), color = Color.White, fontWeight = FontWeight.SemiBold)
@@ -920,9 +959,15 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                 items(friends.size) { i ->
                     val person=friends[i]
                     Row(Modifier.fillMaxWidth().background(Panel,RoundedCornerShape(12.dp)).padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
-                        Icon(Icons.Default.AccountCircle,null,tint=Cyan)
+                        Box(Modifier.size(42.dp).clip(CircleShape).background(Blue.copy(alpha=.20f))
+                            .clickable { viewingProfile = person }, contentAlignment=Alignment.Center) {
+                            val avatar = friendProfiles[person.uid]?.get("avatarUrl").orEmpty()
+                            if (avatar.isNotBlank()) AsyncImage(model=avatar,contentDescription="Ảnh đại diện",
+                                modifier=Modifier.fillMaxSize(),contentScale=androidx.compose.ui.layout.ContentScale.Crop)
+                            else Icon(Icons.Default.AccountCircle,null,tint=Cyan)
+                        }
                         Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
+                        Column(Modifier.weight(1f).clickable { viewingProfile = person }) {
                             Text(person.username,color=Color.White,fontWeight=FontWeight.Bold)
                             Text(if(friendOnline[person.uid] == true) "● ĐANG HOẠT ĐỘNG" else "● NGOẠI TUYẾN",
                                 color=if(friendOnline[person.uid] == true) Color(0xFF45D483) else Muted,
@@ -951,11 +996,15 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                         Icon(Icons.Default.ArrowBack, null, tint=Color.White)
                     }
                     Box(
-                        Modifier.size(58.dp)
-                            .background(Brush.linearGradient(listOf(Color(0xFF19E5E9),Color(0xFF078FD4))),CircleShape),
+                        Modifier.size(58.dp).clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(Color(0xFF19E5E9),Color(0xFF078FD4))))
+                            .clickable { viewingProfile = person },
                         contentAlignment=Alignment.Center
                     ) {
-                        Icon(Icons.Default.Person, null, tint=Color.White, modifier=Modifier.size(36.dp))
+                        val avatar = friendProfiles[person.uid]?.get("avatarUrl").orEmpty()
+                        if (avatar.isNotBlank()) AsyncImage(model=avatar,contentDescription="Ảnh đại diện",
+                            modifier=Modifier.fillMaxSize(),contentScale=androidx.compose.ui.layout.ContentScale.Crop)
+                        else Icon(Icons.Default.Person, null, tint=Color.White, modifier=Modifier.size(36.dp))
                         Box(
                             Modifier.align(Alignment.BottomEnd).size(15.dp)
                                 .background(if(friendOnline[person.uid] == true) Color(0xFF35D36F) else Color(0xFF738092),CircleShape)
@@ -964,7 +1013,8 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(person.username.uppercase(),color=Color.White,fontSize=20.sp,fontWeight=FontWeight.Black)
+                        Text(person.username.uppercase(),color=Color.White,fontSize=20.sp,fontWeight=FontWeight.Black,
+                            modifier=Modifier.clickable { viewingProfile = person })
                         Text(if(friendOnline[person.uid] == true) "ĐANG HOẠT ĐỘNG" else "ĐANG NGOẠI TUYẾN",
                             color=if(friendOnline[person.uid] == true) Color(0xFF45D483) else Muted,
                             fontSize=9.sp,letterSpacing=1.sp)
@@ -981,7 +1031,18 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                         val doc=messages[i]
                         val mine=doc.getString("senderUid")==uid
                         val body=doc.getString("text").orEmpty()
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement=if(mine) Arrangement.End else Arrangement.Start) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement=if(mine) Arrangement.End else Arrangement.Start,
+                            verticalAlignment=Alignment.Bottom) {
+                            if (!mine) {
+                                Box(Modifier.size(30.dp).clip(CircleShape).background(Panel)
+                                    .clickable { viewingProfile = person }, contentAlignment=Alignment.Center) {
+                                    val avatar = friendProfiles[person.uid]?.get("avatarUrl").orEmpty()
+                                    if (avatar.isNotBlank()) AsyncImage(model=avatar,contentDescription="Mở hồ sơ",
+                                        modifier=Modifier.fillMaxSize(),contentScale=androidx.compose.ui.layout.ContentScale.Crop)
+                                    else Icon(Icons.Default.Person,null,tint=Cyan)
+                                }
+                                Spacer(Modifier.width(7.dp))
+                            }
                             Column(
                                 Modifier.widthIn(max=275.dp)
                                     .background(
@@ -1091,6 +1152,35 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                 }
             }
         }
+    }
+
+    if (viewingProfile != null) {
+        val target = viewingProfile!!
+        val profileName = viewedProfileData["username"]?.ifBlank { target.username } ?: target.username
+        val profileAvatar = viewedProfileData["avatarUrl"].orEmpty()
+        val profileBio = viewedProfileData["bio"].orEmpty()
+        AlertDialog(
+            onDismissRequest = { viewingProfile = null },
+            title = { Text("Trang cá nhân") },
+            text = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Box(Modifier.size(104.dp).clip(CircleShape).background(Panel), contentAlignment = Alignment.Center) {
+                        if (profileAvatar.isNotBlank()) AsyncImage(model=profileAvatar,
+                            contentDescription="Ảnh đại diện",modifier=Modifier.fillMaxSize(),
+                            contentScale=androidx.compose.ui.layout.ContentScale.Crop)
+                        else Icon(Icons.Default.Person,null,tint=Cyan,modifier=Modifier.size(66.dp))
+                    }
+                    Text(profileName,color=Color.White,fontSize=20.sp,fontWeight=FontWeight.Bold)
+                    Text("@" + normalizeUsernameForSearch(profileName),color=Muted,fontSize=12.sp)
+                    Text(if(profileBio.isBlank()) "Chưa có tiểu sử." else profileBio,
+                        color=Muted,fontSize=13.sp,textAlign=TextAlign.Center)
+                    Text(if(friendOnline[target.uid] == true) "● ĐANG HOẠT ĐỘNG" else "● NGOẠI TUYẾN",
+                        color=if(friendOnline[target.uid] == true) Color(0xFF45D483) else Muted,fontSize=11.sp)
+                }
+            },
+            confirmButton = { TextButton(onClick={ viewingProfile = null }) { Text("Đóng") } }
+        )
     }
 }
 
@@ -1703,6 +1793,10 @@ private fun AuthPage(
                                     "createdAt" to FieldValue.serverTimestamp()
                                 ))
                                 transaction.set(directoryRef, directoryData)
+                                transaction.set(db.collection("userProfiles").document(uid), mapOf(
+                                    "uid" to uid, "username" to chosenName, "avatarUrl" to "",
+                                    "bio" to "", "updatedAt" to FieldValue.serverTimestamp()
+                                ))
                             }.addOnSuccessListener {
                                 busy = false
                                 onAuthenticated(chosenName)
@@ -2039,6 +2133,8 @@ private fun ProfilePage(
                                 val oldNameDoc = tx.get(oldUsernameRef)
                                 val oldDirectory = tx.get(oldDirectoryRef)
                                 val newDirectory = tx.get(newDirectoryRef)
+                                val publicProfileRef = db.collection("userProfiles").document(uid)
+                                val publicProfile = tx.get(publicProfileRef)
                                 val lastChange = userDoc.getTimestamp("lastUsernameChangeAt")
                                 if (lastChange != null && System.currentTimeMillis() - lastChange.toDate().time < 7L * 24L * 60L * 60L * 1000L) {
                                     throw IllegalStateException("Bạn chỉ được đổi tên 1 lần mỗi 7 ngày.")
@@ -2064,6 +2160,12 @@ private fun ProfilePage(
                                     "username" to chosen,
                                     "lastUsernameChangeAt" to FieldValue.serverTimestamp()
                                 ))
+                                tx.set(publicProfileRef, mapOf(
+                                    "uid" to uid, "username" to chosen,
+                                    "avatarUrl" to (userDoc.getString("avatarUrl") ?: publicProfile.getString("avatarUrl").orEmpty()),
+                                    "bio" to (userDoc.getString("bio") ?: publicProfile.getString("bio").orEmpty()),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                ), com.google.firebase.firestore.SetOptions.merge())
                                 chosen
                             }.addOnSuccessListener { saved ->
                                 displayName = saved
@@ -2113,6 +2215,11 @@ private fun ProfilePage(
                             mapOf("uid" to uid, "avatarUrl" to url),
                             com.google.firebase.firestore.SetOptions.merge()
                         ).addOnSuccessListener {
+                                db.collection("userProfiles").document(uid).set(
+                                    mapOf("uid" to uid, "username" to displayName, "avatarUrl" to url,
+                                        "bio" to bio, "updatedAt" to FieldValue.serverTimestamp()),
+                                    com.google.firebase.firestore.SetOptions.merge()
+                                )
                                 avatarUrl = url
                                 profileMessage = "Đã cập nhật ảnh đại diện thành công."
                                 android.widget.Toast.makeText(context, "Đã cập nhật ảnh đại diện!", android.widget.Toast.LENGTH_LONG).show()
@@ -2154,6 +2261,11 @@ private fun ProfilePage(
                     if (signedIn && uid.isNotBlank()) {
                         db.collection("users").document(uid).update("bio", editValue.trim())
                             .addOnSuccessListener {
+                                db.collection("userProfiles").document(uid).set(
+                                    mapOf("uid" to uid, "username" to displayName, "bio" to editValue.trim(),
+                                        "avatarUrl" to avatarUrl, "updatedAt" to FieldValue.serverTimestamp()),
+                                    com.google.firebase.firestore.SetOptions.merge()
+                                )
                                 bio = editValue.trim()
                                 profileMessage = "Đã cập nhật tiểu sử."
                             }
