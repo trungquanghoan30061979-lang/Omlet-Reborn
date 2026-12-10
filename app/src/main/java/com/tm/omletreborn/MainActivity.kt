@@ -660,6 +660,10 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
         selected = null
         onConversationOpenChange(false)
     }
+    // Ưu tiên đóng trang cá nhân trước khi đóng hội thoại khi bấm back hệ thống.
+    androidx.activity.compose.BackHandler(enabled = viewingProfile != null) {
+        viewingProfile = null
+    }
     var messages by remember { mutableStateOf<List<com.google.firebase.firestore.DocumentSnapshot>>(emptyList()) }
     var draft by remember { mutableStateOf("") }
     var info by remember { mutableStateOf("") }
@@ -755,6 +759,26 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
             }
     }
 
+    // Tải avatar cho kết quả tìm kiếm (kể cả người chưa là bạn bè).
+    LaunchedEffect(searchResults) {
+        val missing = searchResults.map { it.uid }.filter { it !in friendProfiles }
+        if (missing.isNotEmpty()) {
+            missing.chunked(10).forEach { chunk ->
+                db.collection("userProfiles").whereIn("uid", chunk).get()
+                    .addOnSuccessListener { snap ->
+                        snap.documents.forEach { doc ->
+                            val suid = doc.id
+                            friendProfiles = friendProfiles + (suid to mapOf(
+                                "username" to (doc.getString("username") ?: ""),
+                                "avatarUrl" to doc.getString("avatarUrl").orEmpty(),
+                                "bio" to doc.getString("bio").orEmpty()
+                            ))
+                        }
+                    }
+            }
+        }
+    }
+
     DisposableEffect(friends) {
         val registrations = friends.flatMap { friend ->
             listOf(
@@ -820,7 +844,8 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
         }
     }
 
-    Column(Modifier.fillMaxSize().background(PageBg).padding(16.dp)) {
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().background(PageBg).padding(16.dp)) {
         if (!signedIn) {
             Text("Chat", color=Color.White, fontSize=26.sp, fontWeight=FontWeight.Bold)
             FeatureCard(Icons.Default.Lock, "Đăng nhập để dùng Chat", "Đăng nhập để tìm và kết bạn.", Blue)
@@ -1062,7 +1087,9 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                                 Text(
                                     if(mine) "BẠN" else (doc.getString("senderName") ?: person.username).uppercase(),
                                     color=Color.White.copy(alpha=.72f),fontSize=9.sp,
-                                    modifier=Modifier.padding(bottom=6.dp)
+                                    modifier=Modifier.padding(bottom=6.dp).then(
+                                        if (!mine) Modifier.clickable { viewingProfile = person } else Modifier
+                                    )
                                 )
                                 if (doc.getString("imageUrl") != null) {
                                     AsyncImage(
@@ -1152,35 +1179,52 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                 }
             }
         }
-    }
+        }
 
-    if (viewingProfile != null) {
-        val target = viewingProfile!!
-        val profileName = viewedProfileData["username"]?.ifBlank { target.username } ?: target.username
-        val profileAvatar = viewedProfileData["avatarUrl"].orEmpty()
-        val profileBio = viewedProfileData["bio"].orEmpty()
-        AlertDialog(
-            onDismissRequest = { viewingProfile = null },
-            title = { Text("Trang cá nhân") },
-            text = {
-                Column(horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    Box(Modifier.size(104.dp).clip(CircleShape).background(Panel), contentAlignment = Alignment.Center) {
+        if (viewingProfile != null) {
+            val target = viewingProfile!!
+            val profileName = viewedProfileData["username"]?.ifBlank { target.username } ?: target.username
+            val profileAvatar = viewedProfileData["avatarUrl"].orEmpty()
+            val profileBio = viewedProfileData["bio"].orEmpty()
+            Column(Modifier.fillMaxSize().background(Color(0xFF030B16))) {
+                Row(Modifier.fillMaxWidth().background(Color(0xFF071729)).padding(horizontal=10.dp,vertical=8.dp),
+                    verticalAlignment=Alignment.CenterVertically) {
+                    IconButton(onClick={ viewingProfile = null }) {
+                        Icon(Icons.Default.ArrowBack,null,tint=Color.White)
+                    }
+                    Text("Trang cá nhân",color=Color.White,fontSize=19.sp,fontWeight=FontWeight.Bold)
+                }
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+                    horizontalAlignment=Alignment.CenterHorizontally) {
+                    Spacer(Modifier.height(18.dp))
+                    Box(Modifier.size(128.dp).clip(CircleShape).background(Panel),contentAlignment=Alignment.Center) {
                         if (profileAvatar.isNotBlank()) AsyncImage(model=profileAvatar,
                             contentDescription="Ảnh đại diện",modifier=Modifier.fillMaxSize(),
                             contentScale=androidx.compose.ui.layout.ContentScale.Crop)
-                        else Icon(Icons.Default.Person,null,tint=Cyan,modifier=Modifier.size(66.dp))
+                        else Icon(Icons.Default.Person,null,tint=Cyan,modifier=Modifier.size(84.dp))
                     }
-                    Text(profileName,color=Color.White,fontSize=20.sp,fontWeight=FontWeight.Bold)
-                    Text("@" + normalizeUsernameForSearch(profileName),color=Muted,fontSize=12.sp)
-                    Text(if(profileBio.isBlank()) "Chưa có tiểu sử." else profileBio,
-                        color=Muted,fontSize=13.sp,textAlign=TextAlign.Center)
+                    Spacer(Modifier.height(16.dp))
+                    Text(profileName,color=Color.White,fontSize=24.sp,fontWeight=FontWeight.Bold)
+                    Text("@" + normalizeUsernameForSearch(profileName),color=Cyan,fontSize=14.sp)
+                    Spacer(Modifier.height(8.dp))
                     Text(if(friendOnline[target.uid] == true) "● ĐANG HOẠT ĐỘNG" else "● NGOẠI TUYẾN",
-                        color=if(friendOnline[target.uid] == true) Color(0xFF45D483) else Muted,fontSize=11.sp)
+                        color=if(friendOnline[target.uid] == true) Color(0xFF45D483) else Muted,fontSize=12.sp)
+                    Spacer(Modifier.height(20.dp))
+                    Box(Modifier.fillMaxWidth().background(Panel,RoundedCornerShape(16.dp))
+                        .border(1.dp,Color(0xFF183A60),RoundedCornerShape(16.dp)).padding(16.dp)) {
+                        Text("TIỂU SỬ",color=Cyan,fontSize=11.sp,fontWeight=FontWeight.Bold)
+                        Spacer(Modifier.height(6.dp))
+                        Text(if(profileBio.isBlank()) "Chưa có tiểu sử." else profileBio,
+                            color=Color.White,fontSize=14.sp)
+                    }
+                    Spacer(Modifier.height(28.dp))
+                    Button(onClick={ viewingProfile = null },modifier=Modifier.fillMaxWidth(),
+                        shape=RoundedCornerShape(14.dp)) {
+                        Text("Đóng")
+                    }
                 }
-            },
-            confirmButton = { TextButton(onClick={ viewingProfile = null }) { Text("Đóng") } }
-        )
+            }
+        }
     }
 }
 
