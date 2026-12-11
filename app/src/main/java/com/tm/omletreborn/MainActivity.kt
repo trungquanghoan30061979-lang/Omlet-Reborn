@@ -654,6 +654,10 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
     var viewingProfile by remember { mutableStateOf<ChatFriend?>(null) }
     var viewedProfileData by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var friendProfiles by remember { mutableStateOf<Map<String, Map<String, String>>>(emptyMap()) }
+    var isFollowing by remember { mutableStateOf(false) }
+    var followingCount by remember { mutableStateOf(0) }
+    var followersCount by remember { mutableStateOf(0) }
+    var followBusy by remember { mutableStateOf(false) }
     LaunchedEffect(selected?.uid) { onConversationOpenChange(selected != null) }
     DisposableEffect(Unit) { onDispose { onConversationOpenChange(false) } }
     androidx.activity.compose.BackHandler(enabled = selected != null) {
@@ -804,9 +808,13 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
         val target = viewingProfile
         if (target == null) {
             viewedProfileData = emptyMap()
+            isFollowing = false
+            followingCount = 0
+            followersCount = 0
             onDispose { }
         } else {
-            val registration = db.collection("userProfiles").document(target.uid)
+            val regs = mutableListOf<com.google.firebase.firestore.ListenerRegistration>()
+            regs.add(db.collection("userProfiles").document(target.uid)
                 .addSnapshotListener { snapshot, error ->
                     if (error == null && snapshot != null && snapshot.exists()) {
                         viewedProfileData = mapOf(
@@ -815,8 +823,47 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                             "bio" to snapshot.getString("bio").orEmpty()
                         )
                     }
-                }
-            onDispose { registration.remove() }
+                })
+            regs.add(db.collection("users").document(target.uid).collection("followers")
+                .addSnapshotListener { snap, _ -> followersCount = snap?.size() ?: 0 })
+            regs.add(db.collection("users").document(target.uid).collection("following")
+                .addSnapshotListener { snap, _ -> followingCount = snap?.size() ?: 0 })
+            if (uid.isNotBlank()) {
+                regs.add(db.collection("users").document(uid).collection("following").document(target.uid)
+                    .addSnapshotListener { snap, _ -> isFollowing = snap?.exists() == true })
+            }
+            onDispose { regs.forEach { it.remove() } }
+        }
+    }
+
+    fun toggleFollow(target: ChatFriend) {
+        if (!signedIn || uid.isBlank() || followBusy || target.uid == uid) return
+        followBusy = true
+        val wasFollowing = isFollowing
+        val myFollowRef = db.collection("users").document(uid).collection("following").document(target.uid)
+        val theirFollowerRef = db.collection("users").document(target.uid).collection("followers").document(uid)
+        val batch = db.batch()
+        if (wasFollowing) {
+            batch.delete(myFollowRef)
+            batch.delete(theirFollowerRef)
+        } else {
+            batch.set(myFollowRef, mapOf(
+                "targetUid" to target.uid,
+                "targetUsername" to target.username,
+                "createdAt" to FieldValue.serverTimestamp()
+            ))
+            batch.set(theirFollowerRef, mapOf(
+                "followerUid" to uid,
+                "followerUsername" to myName,
+                "createdAt" to FieldValue.serverTimestamp()
+            ))
+        }
+        batch.commit().addOnSuccessListener {
+            isFollowing = !wasFollowing
+            followBusy = false
+        }.addOnFailureListener { error ->
+            info = "Không cập nhật được trạng thái follow: ${error.message ?: error.javaClass.simpleName}"
+            followBusy = false
         }
     }
 
@@ -1186,6 +1233,8 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
             val profileName = viewedProfileData["username"]?.ifBlank { target.username } ?: target.username
             val profileAvatar = viewedProfileData["avatarUrl"].orEmpty()
             val profileBio = viewedProfileData["bio"].orEmpty()
+            val myUid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+            val isOwnProfile = myUid == target.uid
             Column(Modifier.fillMaxSize().background(Color(0xFF030B16))) {
                 Row(Modifier.fillMaxWidth().background(Color(0xFF071729)).padding(horizontal=10.dp,vertical=8.dp),
                     verticalAlignment=Alignment.CenterVertically) {
@@ -1210,6 +1259,50 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                     Text(if(friendOnline[target.uid] == true) "● ĐANG HOẠT ĐỘNG" else "● NGOẠI TUYẾN",
                         color=if(friendOnline[target.uid] == true) Color(0xFF45D483) else Muted,fontSize=12.sp)
                     Spacer(Modifier.height(20.dp))
+                    // 3 cột số liệu: Đã theo dõi / Follower / Thích
+                    Row(Modifier.fillMaxWidth().background(Panel,RoundedCornerShape(16.dp))
+                        .border(1.dp,Color(0xFF183A60),RoundedCornerShape(16.dp)).padding(vertical=14.dp),
+                        horizontalArrangement=Arrangement.SpaceEvenly) {
+                        Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                            Text(followingCount.toString(),color=Color.White,fontSize=20.sp,fontWeight=FontWeight.Bold)
+                            Text("Đã theo dõi",color=Muted,fontSize=11.sp)
+                        }
+                        Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                            Text(followersCount.toString(),color=Color.White,fontSize=20.sp,fontWeight=FontWeight.Bold)
+                            Text("Follower",color=Muted,fontSize=11.sp)
+                        }
+                        Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                            Text("0",color=Color.White,fontSize=20.sp,fontWeight=FontWeight.Bold)
+                            Text("Thích",color=Muted,fontSize=11.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    // Nút Follow / Nhắn tin (không hiện nếu là hồ sơ của chính mình)
+                    if (!isOwnProfile) {
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                            Button(onClick={ toggleFollow(target) },enabled=!followBusy,
+                                modifier=Modifier.weight(1f),
+                                shape=RoundedCornerShape(14.dp),
+                                colors=ButtonDefaults.buttonColors(
+                                    containerColor=if(isFollowing) Color(0xFF183A60) else Blue)) {
+                                Text(if(isFollowing) "Đang follow" else "Follow",
+                                    color=Color.White,fontWeight=FontWeight.Bold)
+                            }
+                            Button(onClick={
+                                if (friends.any { it.uid == target.uid }) {
+                                    selected = target
+                                    onConversationOpenChange(true)
+                                } else {
+                                    android.widget.Toast.makeText(context, "Hãy kết bạn để nhắn tin", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            },modifier=Modifier.weight(1f),
+                                shape=RoundedCornerShape(14.dp),
+                                colors=ButtonDefaults.buttonColors(containerColor=Color(0xFF183A60))) {
+                                Text("Nhắn tin",color=Color.White,fontWeight=FontWeight.Bold)
+                            }
+                        }
+                        Spacer(Modifier.height(20.dp))
+                    }
                     Box(Modifier.fillMaxWidth().background(Panel,RoundedCornerShape(16.dp))
                         .border(1.dp,Color(0xFF183A60),RoundedCornerShape(16.dp)).padding(16.dp)) {
                         Text("TIỂU SỬ",color=Cyan,fontSize=11.sp,fontWeight=FontWeight.Bold)
@@ -1217,11 +1310,19 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                         Text(if(profileBio.isBlank()) "Chưa có tiểu sử." else profileBio,
                             color=Color.White,fontSize=14.sp)
                     }
-                    Spacer(Modifier.height(28.dp))
-                    Button(onClick={ viewingProfile = null },modifier=Modifier.fillMaxWidth(),
-                        shape=RoundedCornerShape(14.dp)) {
-                        Text("Đóng")
+                    Spacer(Modifier.height(24.dp))
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                        Icon(Icons.Default.BookmarkBorder,null,tint=Cyan,modifier=Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("ĐÃ GHIM",color=Cyan,fontSize=12.sp,fontWeight=FontWeight.Bold)
                     }
+                    Spacer(Modifier.height(10.dp))
+                    Box(Modifier.fillMaxWidth().background(Panel,RoundedCornerShape(16.dp))
+                        .border(1.dp,Color(0xFF183A60),RoundedCornerShape(16.dp)).padding(20.dp),
+                        contentAlignment=Alignment.Center) {
+                        Text("Chưa có bài đăng nào được ghim.",color=Muted,fontSize=13.sp)
+                    }
+                    Spacer(Modifier.height(28.dp))
                 }
             }
         }
@@ -1942,6 +2043,8 @@ private fun ProfilePage(
     var showSettings by remember { mutableStateOf(false) }
     var profileTab by remember { mutableStateOf(0) }
     var profileMessage by remember { mutableStateOf("") }
+    var myFollowingCount by remember(uid) { mutableStateOf(0) }
+    var myFollowersCount by remember(uid) { mutableStateOf(0) }
     val profileScope = rememberCoroutineScope()
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null && uid.isNotBlank()) {
@@ -1978,6 +2081,19 @@ private fun ProfilePage(
                     val changedAt = doc.getTimestamp("lastUsernameChangeAt")
                     nameCooldownUntil = changedAt?.toDate()?.time?.plus(7L * 24L * 60L * 60L * 1000L)
                 }
+        }
+    }
+
+    DisposableEffect(uid, signedIn) {
+        if (!signedIn || uid.isBlank()) {
+            onDispose { }
+        } else {
+            val regs = mutableListOf<com.google.firebase.firestore.ListenerRegistration>()
+            regs.add(db.collection("users").document(uid).collection("following")
+                .addSnapshotListener { snap, _ -> myFollowingCount = snap?.size() ?: 0 })
+            regs.add(db.collection("users").document(uid).collection("followers")
+                .addSnapshotListener { snap, _ -> myFollowersCount = snap?.size() ?: 0 })
+            onDispose { regs.forEach { it.remove() } }
         }
     }
 
@@ -2036,11 +2152,17 @@ private fun ProfilePage(
             }
             Spacer(Modifier.height(18.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(22.dp)) {
-                listOf("Đã follow", "Follower", "Thích").forEach { label ->
-                    Column {
-                        Text("0", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        Text(label, color = Muted, fontSize = 11.sp)
-                    }
+                Column {
+                    Text(myFollowingCount.toString(), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("Đã follow", color = Muted, fontSize = 11.sp)
+                }
+                Column {
+                    Text(myFollowersCount.toString(), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("Follower", color = Muted, fontSize = 11.sp)
+                }
+                Column {
+                    Text("0", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("Thích", color = Muted, fontSize = 11.sp)
                 }
             }
             Spacer(Modifier.height(18.dp))
