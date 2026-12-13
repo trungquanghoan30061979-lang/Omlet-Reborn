@@ -673,9 +673,15 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
     var info by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     var uploadingChatImage by remember { mutableStateOf(false) }
+    var messageLimitReached by remember { mutableStateOf(false) }
+    var pendingMessageRequests by remember { mutableStateOf<List<ChatFriend>>(emptyList()) }
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null && selected != null) {
             val target = selected!!
+            if (messageLimitReached) {
+                info = "Bạn đã gửi đủ 3 tin nhắn cho người chưa kết bạn. Hãy kết bạn để nhắn tin tiếp."
+                return@rememberLauncherForActivityResult
+            }
             val cid = listOf(uid, target.uid).sorted().joinToString("_")
             uploadingChatImage = true
             scope.launch {
@@ -725,6 +731,29 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                 requests = snap?.documents?.map { ChatFriend(it.id, it.getString("senderName") ?: "Người chơi") } ?: emptyList()
             }
             onDispose { a.remove(); b.remove() }
+        }
+    }
+
+    // Lắng nghe các hội thoại với người chưa là bạn bè (tin nhắn từ người lạ).
+    DisposableEffect(uid, friends) {
+        if (!signedIn || uid.isBlank()) { onDispose { } }
+        else {
+            val reg = db.collection("conversations")
+                .whereArrayContains("memberUids", uid)
+                .addSnapshotListener { snap, _ ->
+                    val requests = mutableListOf<ChatFriend>()
+                    snap?.documents?.forEach { doc ->
+                        val members = doc.get("memberUids") as? List<*> ?: return@forEach
+                        val otherUid = members.firstOrNull { it != uid } as? String ?: return@forEach
+                        if (otherUid.isNotBlank() && !friends.any { it.uid == otherUid }) {
+                            val name = (doc.get("memberNames") as? Map<*, *>)?.get(otherUid) as? String
+                                ?: "Người chơi"
+                            requests.add(ChatFriend(otherUid, name))
+                        }
+                    }
+                    pendingMessageRequests = requests
+                }
+            onDispose { reg.remove() }
         }
     }
 
@@ -886,6 +915,13 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
             val reg = db.collection("conversations").document(cid).collection("messages").orderBy("createdAt").limit(100)
                 .addSnapshotListener { snap, _ ->
                     messages = snap?.documents ?: emptyList()
+                    val isFriend = friends.any { it.uid == target.uid }
+                    if (!isFriend) {
+                        val mySent = snap?.documents?.count { it.getString("senderUid") == uid } ?: 0
+                        messageLimitReached = mySent >= 3
+                    } else {
+                        messageLimitReached = false
+                    }
                 }
             onDispose { reg.remove() }
         }
@@ -1005,6 +1041,15 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                                 batch.set(edge,mapOf("memberUids" to ids,"memberNames" to mapOf(uid to myName,person.uid to person.username),"senderUid" to person.uid,"recipientUid" to uid,"createdAt" to FieldValue.serverTimestamp()))
                                 batch.set(myFriendRef,mapOf("friendUid" to person.uid,"username" to person.username,"friendshipId" to friendshipId,"createdAt" to FieldValue.serverTimestamp()))
                                 batch.set(theirFriendRef,mapOf("friendUid" to uid,"username" to myName,"friendshipId" to friendshipId,"createdAt" to FieldValue.serverTimestamp()))
+                                // Kết bạn = tự động follow hai chiều.
+                                batch.set(db.collection("users").document(uid).collection("following").document(person.uid),
+                                    mapOf("targetUid" to person.uid,"targetUsername" to person.username,"createdAt" to FieldValue.serverTimestamp()))
+                                batch.set(db.collection("users").document(person.uid).collection("followers").document(uid),
+                                    mapOf("followerUid" to uid,"followerUsername" to myName,"createdAt" to FieldValue.serverTimestamp()))
+                                batch.set(db.collection("users").document(person.uid).collection("following").document(uid),
+                                    mapOf("targetUid" to uid,"targetUsername" to myName,"createdAt" to FieldValue.serverTimestamp()))
+                                batch.set(db.collection("users").document(uid).collection("followers").document(person.uid),
+                                    mapOf("followerUid" to person.uid,"followerUsername" to person.username,"createdAt" to FieldValue.serverTimestamp()))
                                 batch.set(acceptedNotice,mapOf(
                                     "fromUid" to uid,
                                     "type" to "friend_accepted",
@@ -1022,6 +1067,35 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                             }
                         }) { Text("Chấp nhận") }
                         TextButton(onClick={ db.collection("friendRequests").document(uid).collection("incoming").document(person.uid).delete() }) { Text("Từ chối") }
+                    }
+                }
+            }
+            if(pendingMessageRequests.isNotEmpty()) {
+                Text("YÊU CẦU NHẮN TIN",color=Color(0xFFFFB74D),fontWeight=FontWeight.Bold,fontSize=12.sp)
+                pendingMessageRequests.forEach { person ->
+                    Row(Modifier.fillMaxWidth().padding(vertical=3.dp).background(Panel,RoundedCornerShape(10.dp)).padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
+                        Text(person.username,Modifier.weight(1f),color=Color.White)
+                        TextButton(onClick={
+                            val cid=listOf(uid,person.uid).sorted().joinToString("_")
+                            db.runBatch { batch ->
+                                // Cho phép = tự động follow người đó (một chiều).
+                                batch.set(db.collection("users").document(uid).collection("following").document(person.uid),
+                                    mapOf("targetUid" to person.uid,"targetUsername" to person.username,"createdAt" to FieldValue.serverTimestamp()))
+                                batch.set(db.collection("users").document(person.uid).collection("followers").document(uid),
+                                    mapOf("followerUid" to uid,"followerUsername" to myName,"createdAt" to FieldValue.serverTimestamp()))
+                            }.addOnSuccessListener {
+                                pendingMessageRequests = pendingMessageRequests.filterNot { it.uid == person.uid }
+                                info="Đã cho phép ${person.username} nhắn tin và theo dõi."
+                            }.addOnFailureListener { error ->
+                                info="Lỗi cho phép: ${error.message ?: error.javaClass.simpleName}"
+                            }
+                        }) { Text("Cho phép") }
+                        TextButton(onClick={
+                            val cid=listOf(uid,person.uid).sorted().joinToString("_")
+                            db.collection("conversations").document(cid).delete()
+                                .addOnSuccessListener { info="Đã từ chối hội thoại với ${person.username}." }
+                                .addOnFailureListener { error -> info="Lỗi từ chối: ${error.message ?: error.javaClass.simpleName}" }
+                        }) { Text("Từ chối") }
                     }
                 }
             }
@@ -1162,6 +1236,13 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                         )
                         Text("Đang tải ảnh lên...", color = Cyan, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                     }
+                    if (messageLimitReached) {
+                        Text(
+                            "Đã gửi đủ 3 tin nhắn. Hãy kết bạn để nhắn tin tiếp.",
+                            color = Color(0xFFFFB74D), fontSize = 10.sp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal=9.dp,vertical=10.dp),
                         verticalAlignment=Alignment.CenterVertically
@@ -1179,8 +1260,12 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                         )
                     )
                     IconButton(
-                        enabled=draft.isNotBlank(),
+                        enabled=draft.isNotBlank() && !messageLimitReached,
                         onClick={
+                            if (messageLimitReached) {
+                                info="Bạn đã gửi đủ 3 tin nhắn cho người chưa kết bạn. Hãy kết bạn để nhắn tin tiếp."
+                                return@IconButton
+                            }
                             val cid=listOf(uid,person.uid).sorted().joinToString("_")
                             val convo=db.collection("conversations").document(cid)
                             val ids=listOf(uid,person.uid).sorted()
@@ -1208,7 +1293,11 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                     ) {
                         Icon(Icons.Default.Send,null,tint=Color(0xFF21E6F0),modifier=Modifier.size(29.dp))
                     }
-                    IconButton(onClick={
+                    IconButton(enabled=!messageLimitReached, onClick={
+                        if (messageLimitReached) {
+                            info="Bạn đã gửi đủ 3 tin nhắn cho người chưa kết bạn. Hãy kết bạn để nhắn tin tiếp."
+                            return@IconButton
+                        }
                         val cid=listOf(uid,person.uid).sorted().joinToString("_")
                         val convo=db.collection("conversations").document(cid)
                         convo.set(
@@ -1289,12 +1378,8 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                                     color=Color.White,fontWeight=FontWeight.Bold)
                             }
                             Button(onClick={
-                                if (friends.any { it.uid == target.uid }) {
-                                    selected = target
-                                    onConversationOpenChange(true)
-                                } else {
-                                    android.widget.Toast.makeText(context, "Hãy kết bạn để nhắn tin", android.widget.Toast.LENGTH_SHORT).show()
-                                }
+                                selected = target
+                                onConversationOpenChange(true)
                             },modifier=Modifier.weight(1f),
                                 shape=RoundedCornerShape(14.dp),
                                 colors=ButtonDefaults.buttonColors(containerColor=Color(0xFF183A60))) {

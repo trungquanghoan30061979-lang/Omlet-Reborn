@@ -154,14 +154,10 @@ service cloud.firestore {
               && request.auth.uid in getAfter(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId)).data.memberUids
               && uid in getAfter(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId)).data.memberUids)
             ||
-            // Message alerts are allowed only between users who are friends
-            // and are members of the referenced conversation.
+            // Message alerts are allowed between members of the referenced conversation
+            // (friendship is not required, so non-friends can message each other).
             (request.resource.data.type == 'message'
               && request.resource.data.friendshipId is string
-              && exists(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId))
-              && get(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId)).data.memberUids is list
-              && request.auth.uid in get(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId)).data.memberUids
-              && uid in get(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId)).data.memberUids
               && exists(/databases/$(database)/documents/conversations/$(request.resource.data.friendshipId))
               && request.auth.uid in get(/databases/$(database)/documents/conversations/$(request.resource.data.friendshipId)).data.memberUids
               && uid in get(/databases/$(database)/documents/conversations/$(request.resource.data.friendshipId)).data.memberUids)
@@ -240,9 +236,7 @@ service cloud.firestore {
         && request.resource.data.memberUids is list
         && request.resource.data.memberUids.size() == 2
         && request.auth.uid in request.resource.data.memberUids
-        && request.resource.data.memberNames is map
-        && exists(/databases/$(database)/documents/friendships/$(conversationId))
-        && get(/databases/$(database)/documents/friendships/$(conversationId)).data.memberUids == request.resource.data.memberUids;
+        && request.resource.data.memberNames is map;
       match /messages/{messageId} {
         function conversationMember() {
           return signedIn() && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.memberUids;
