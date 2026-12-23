@@ -283,6 +283,69 @@ service cloud.firestore {
         allow update, delete: if false;
       }
     }
+
+    // Public community feed. Queries must constrain visibility == 'public'.
+    match /posts/{postId} {
+      allow get, list: if signedIn() && resource.data.visibility == 'public';
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly([
+          'authorUid', 'authorName', 'text', 'mediaUrl', 'mediaType', 'visibility', 'createdAt'
+        ])
+        && request.resource.data.authorUid == request.auth.uid
+        && request.resource.data.authorName is string
+        && request.resource.data.authorName.size() > 0
+        && request.resource.data.authorName.size() <= 40
+        && request.resource.data.text is string
+        && request.resource.data.text.size() <= 2000
+        && request.resource.data.mediaUrl is string
+        && request.resource.data.mediaType in ['none', 'image', 'video']
+        && request.resource.data.visibility == 'public'
+        && request.resource.data.createdAt == request.time
+        && (
+          request.resource.data.text.size() > 0
+          || request.resource.data.mediaUrl.matches('https://res[.]cloudinary[.]com/ds1ujedl/.*')
+        )
+        && (
+          request.resource.data.mediaType == 'none'
+            ? request.resource.data.mediaUrl == ''
+            : request.resource.data.mediaUrl.matches('https://res[.]cloudinary[.]com/ds1ujedl/.*')
+        );
+      allow update: if signedIn()
+        && resource.data.authorUid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'updatedAt'])
+        && request.resource.data.text is string
+        && request.resource.data.text.size() <= 2000;
+      allow delete: if signedIn() && resource.data.authorUid == request.auth.uid;
+
+      match /likes/{likerUid} {
+        allow get, list: if signedIn();
+        allow create: if signedIn()
+          && request.auth.uid == likerUid
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.createdAt == request.time;
+        allow delete: if signedIn() && request.auth.uid == likerUid;
+        allow update: if false;
+      }
+
+      match /comments/{commentId} {
+        allow get, list: if signedIn();
+        allow create: if signedIn()
+          && request.resource.data.keys().hasOnly([
+            'authorUid', 'authorName', 'text', 'parentCommentId', 'parentAuthorName', 'createdAt'
+          ])
+          && request.resource.data.authorUid == request.auth.uid
+          && request.resource.data.authorName is string
+          && request.resource.data.authorName.size() > 0
+          && request.resource.data.authorName.size() <= 40
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 500
+          && request.resource.data.parentCommentId is string
+          && request.resource.data.parentAuthorName is string
+          && request.resource.data.createdAt == request.time;
+        allow update, delete: if signedIn() && resource.data.authorUid == request.auth.uid;
+      }
+    }
     match /rooms/{roomId} {
       allow read: if signedIn();
       allow create: if signedIn()
