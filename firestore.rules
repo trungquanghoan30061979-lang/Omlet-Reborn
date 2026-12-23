@@ -71,6 +71,15 @@ service cloud.firestore {
       allow delete: if false;
     }
     match /users/{uid} {
+      // A friend acceptance batch may create the reciprocal follow records.
+      // The accepted friendship must be written in the same atomic batch.
+      function acceptedFriendship(otherUid) {
+        let friendshipId = uid < otherUid ? uid + '_' + otherUid : otherUid + '_' + uid;
+        return existsAfter(/databases/$(database)/documents/friendships/$(friendshipId))
+          && getAfter(/databases/$(database)/documents/friendships/$(friendshipId)).data.memberUids is list
+          && getAfter(/databases/$(database)/documents/friendships/$(friendshipId)).data.memberUids.hasAll([uid, otherUid])
+          && getAfter(/databases/$(database)/documents/friendships/$(friendshipId)).data.recipientUid == request.auth.uid;
+      }
       allow create: if signedIn() && request.auth.uid == uid
         && request.resource.data.uid == uid
         && request.resource.data.username is string;
@@ -105,21 +114,21 @@ service cloud.firestore {
       // created in the same batch that creates the matching friendship edge.
       match /friends/{friendUid} {
         allow get, list: if signedIn() && request.auth.uid == uid;
-        allow create: if signedIn()
-          && friendUid != uid
-          && request.resource.data.friendUid == friendUid
-          && request.resource.data.username is string
-          && request.resource.data.friendshipId is string
-          && existsAfter(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId))
-          && getAfter(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId)).data.memberUids is list
-          && getAfter(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId)).data.memberUids.size() == 2
-          && request.auth.uid in getAfter(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId)).data.memberUids
-          && uid in getAfter(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId)).data.memberUids
-          && friendUid in getAfter(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId)).data.memberUids;
-        allow update: if signedIn()
-          && request.auth.uid == uid
-          && request.resource.data.friendUid == friendUid
-          && request.resource.data.username is string;
+        function validFriendIndex() {
+          return signedIn()
+            && friendUid != uid
+            && request.resource.data.friendUid == friendUid
+            && request.resource.data.username is string
+            && request.resource.data.friendshipId is string
+            && existsAfter(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId))
+            && getAfter(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId)).data.memberUids is list
+            && getAfter(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId)).data.memberUids.size() == 2
+            && request.auth.uid in getAfter(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId)).data.memberUids
+            && uid in getAfter(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId)).data.memberUids
+            && friendUid in getAfter(/databases/$(database)/documents/friendships/$(request.resource.data.friendshipId)).data.memberUids;
+        }
+        // Both indexes are written atomically when the recipient accepts.
+        allow create, update: if validFriendIndex();
         allow delete: if signedIn() && request.auth.uid == uid;
       }
       match /notifications/{notificationId} {
@@ -173,22 +182,38 @@ service cloud.firestore {
       // Following: who this user follows (public readable, owner writable).
       match /following/{targetUid} {
         allow get, list: if signedIn();
-        allow create: if signedIn()
-          && request.auth.uid == uid
-          && targetUid != uid
-          && request.resource.data.targetUid == targetUid
-          && request.resource.data.targetUsername is string;
+        function validFollowingWrite() {
+          return signedIn()
+            && targetUid != uid
+            && request.resource.data.targetUid == targetUid
+            && request.resource.data.targetUsername is string
+            && (
+              request.auth.uid == uid
+              || (request.auth.uid == targetUid && acceptedFriendship(targetUid))
+            );
+        }
+        // Create and update are both needed because set() is an upsert.
+        // Cross-account writes are allowed only inside a verified friend-acceptance batch.
+        allow create, update: if validFollowingWrite();
         allow delete: if signedIn() && request.auth.uid == uid;
       }
-      // Followers: users who follow this user (public readable, follower writable).
+      // Followers: the follower may create/remove their own edge. During friend
+      // acceptance, the recipient may atomically add the reciprocal follower edge.
       match /followers/{followerUid} {
         allow get, list: if signedIn();
-        allow create: if signedIn()
-          && request.auth.uid == followerUid
-          && followerUid != uid
-          && request.resource.data.followerUid == followerUid
-          && request.resource.data.followerUsername is string;
-        allow delete: if signedIn() && request.auth.uid == followerUid;
+        function validFollowerWrite() {
+          return signedIn()
+            && followerUid != uid
+            && request.resource.data.followerUid == followerUid
+            && request.resource.data.followerUsername is string
+            && (
+              request.auth.uid == followerUid
+              || (request.auth.uid == uid && acceptedFriendship(followerUid))
+            );
+        }
+        allow create, update: if validFollowerWrite();
+        allow delete: if signedIn()
+          && (request.auth.uid == followerUid || request.auth.uid == uid);
       }
     }
     // Friend requests: sender writes to recipient's incoming folder; recipient may read/delete.
