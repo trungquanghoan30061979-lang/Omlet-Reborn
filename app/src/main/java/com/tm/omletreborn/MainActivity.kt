@@ -549,6 +549,7 @@ fun OmletApp(openNotificationsInitially: Boolean = false) {
                             }
                         )
                         "rooms" -> RoomsPage(signedIn, userEmail, { page = "login" })
+                        "create_post" -> FeedPage(signedIn, { page = "login" })
                         "chat" -> ChatPage(signedIn, { page = "login" }, { chatConversationOpen = it })
                         "notifications" -> NotificationsPage(signedIn, { page = "login" }, { page = "chat" })
                         "profile" -> ProfilePage(signedIn, userEmail, authReady,
@@ -566,59 +567,80 @@ fun OmletApp(openNotificationsInitially: Boolean = false) {
                     Modifier.fillMaxWidth()
                         .background(Navy)
                         .border(width = 1.dp, color = Color(0xFF132B4A))
-                        .padding(horizontal = 6.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        .padding(horizontal = 5.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(1.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val navItems = listOf("home", "rooms", "chat", "profile")
+                    val navItems = listOf("home", "rooms", "create_post", "chat", "profile")
                     navItems.forEach { item ->
                         val selected = page == item || (page == "login" && item == "profile")
-                        Column(
-                            Modifier.weight(1f)
-                                .clickable { page = item }
-                                .padding(horizontal = 3.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Box(
-                                Modifier.fillMaxWidth()
-                                    .padding(horizontal = 7.dp)
-                                    .height(42.dp)
-                                    .background(
-                                        if (selected) Brush.horizontalGradient(
-                                            listOf(Color(0xFF0B2B4B), Color(0xFF123D66), Color(0xFF0B2B4B))
-                                        ) else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)),
-                                        RoundedCornerShape(24.dp)
-                                    )
-                                    .then(
-                                        if (selected) Modifier.border(1.dp, Cyan.copy(alpha = .55f), RoundedCornerShape(24.dp))
-                                        else Modifier
-                                    ),
-                                contentAlignment = Alignment.Center
+                        if (item == "create_post") {
+                            Column(
+                                Modifier.weight(1f).clickable { page = "create_post" },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
                             ) {
-                                Icon(
+                                Box(
+                                    Modifier.size(52.dp)
+                                        .shadow(10.dp, CircleShape)
+                                        .background(
+                                            Brush.radialGradient(
+                                                listOf(Color(0xFF63D7FF), Color(0xFF168BFF), Color(0xFF0754C7))
+                                            ),
+                                            CircleShape
+                                        )
+                                        .border(1.5.dp, Color.White.copy(alpha = .9f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.Add, "Đăng bài", tint = Color.White, modifier = Modifier.size(34.dp))
+                                }
+                                Text("Đăng bài", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        } else {
+                            Column(
+                                Modifier.weight(1f).clickable { page = item }.padding(vertical = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Box(
+                                    Modifier.size(width = 48.dp, height = 34.dp)
+                                        .background(
+                                            if (selected) Brush.horizontalGradient(
+                                                listOf(Color(0xFF0B2B4B), Color(0xFF123D66), Color(0xFF0B2B4B))
+                                            ) else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)),
+                                            RoundedCornerShape(18.dp)
+                                        )
+                                        .then(
+                                            if (selected) Modifier.border(1.dp, Cyan.copy(alpha = .55f), RoundedCornerShape(18.dp))
+                                            else Modifier
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        when (item) {
+                                            "home" -> Icons.Default.Home
+                                            "rooms" -> Icons.Default.Groups
+                                            "chat" -> Icons.Default.Chat
+                                            else -> Icons.Default.Person
+                                        },
+                                        null,
+                                        tint = if (selected) Cyan else Muted,
+                                        modifier = Modifier.size(23.dp)
+                                    )
+                                }
+                                Spacer(Modifier.height(2.dp))
+                                Text(
                                     when (item) {
-                                        "home" -> Icons.Default.Home
-                                        "rooms" -> Icons.Default.Groups
-                                        "chat" -> Icons.Default.Chat
-                                        else -> Icons.Default.Person
+                                        "home" -> "Trang chủ"
+                                        "rooms" -> "Cộng đồng"
+                                        "chat" -> "Tin nhắn"
+                                        else -> "Cá nhân"
                                     },
-                                    null,
-                                    tint = if (selected) Cyan else Muted,
-                                    modifier = Modifier.size(25.dp)
+                                    color = if (selected) Cyan else Muted,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
                                 )
                             }
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                when (item) {
-                                    "home" -> "Bảng tin"
-                                    "rooms" -> "Phòng chơi"
-                                    "chat" -> "Chat"
-                                    else -> "Tài khoản"
-                                },
-                                color = if (selected) Cyan else Muted,
-                                fontSize = 11.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1
-                            )
                         }
                     }
                 }
