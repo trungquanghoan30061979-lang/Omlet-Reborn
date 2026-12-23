@@ -143,6 +143,49 @@ private suspend fun uploadImageToCloudinary(context: Context, uri: Uri): String 
     }
 
 
+
+private suspend fun uploadSocialMediaToCloudinary(context: Context, uri: Uri): Pair<String, String> =
+    withContext(Dispatchers.IO) {
+        val mime = context.contentResolver.getType(uri).orEmpty()
+        val resourceType = when {
+            mime.startsWith("image/") -> "image"
+            mime.startsWith("video/") -> "video"
+            else -> throw IllegalArgumentException("Chỉ hỗ trợ ảnh hoặc video.")
+        }
+        val maxBytes = if (resourceType == "video") 50L * 1024 * 1024 else 10L * 1024 * 1024
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: throw IllegalStateException("Không đọc được tệp đã chọn.")
+        if (bytes.isEmpty()) throw IllegalStateException("Tệp trống.")
+        if (bytes.size.toLong() > maxBytes) throw IllegalStateException(if (resourceType == "video") "Video phải nhỏ hơn 50 MB." else "Ảnh phải nhỏ hơn 10 MB.")
+        val boundary = "----OmletSocial" + UUID.randomUUID().toString().replace("-", "")
+        val connection = (URL("https://api.cloudinary.com/v1_1/$CLOUDINARY_CLOUD_NAME/auto/upload").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"; doOutput = true; connectTimeout = 25000; readTimeout = 120000
+            setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+        }
+        try {
+            DataOutputStream(connection.outputStream).use { output ->
+                output.writeBytes("--$boundary\r\n")
+                output.writeBytes("Content-Disposition: form-data; name=\"upload_preset\"\r\n\r\n")
+                output.write(CLOUDINARY_UPLOAD_PRESET.toByteArray(Charsets.UTF_8))
+                output.writeBytes("\r\n--$boundary\r\n")
+                output.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"omlet_media\"\r\n")
+                output.writeBytes("Content-Type: $mime\r\n\r\n")
+                output.write(bytes); output.writeBytes("\r\n--$boundary--\r\n"); output.flush()
+            }
+            val status = connection.responseCode
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val responseText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val response = try { JSONObject(responseText) } catch (_: Exception) { JSONObject() }
+            if (status !in 200..299) {
+                val detail = response.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() } ?: "HTTP $status"
+                throw IllegalStateException("Cloudinary từ chối media: $detail")
+            }
+            val secureUrl = response.optString("secure_url").takeIf { it.startsWith("https://") }
+                ?: throw IllegalStateException("Cloudinary không trả về URL hợp lệ.")
+            Pair(secureUrl, resourceType)
+        } finally { connection.disconnect() }
+    }
+
 private suspend fun uploadAvatarBitmapToCloudinary(bitmap: android.graphics.Bitmap): String =
     withContext(Dispatchers.IO) {
         val maxSide = 1024
@@ -515,7 +558,7 @@ fun OmletApp(openNotificationsInitially: Boolean = false) {
                                 userEmail = ""
                                 page = "home"
                             })
-                        else -> HomePage({ page = "rooms" })
+                        else -> FeedPage(signedIn, { page = "login" })
                     }
                 }
 
@@ -566,7 +609,7 @@ fun OmletApp(openNotificationsInitially: Boolean = false) {
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 when (item) {
-                                    "home" -> "Trang chủ"
+                                    "home" -> "Bảng tin"
                                     "rooms" -> "Phòng chơi"
                                     "chat" -> "Chat"
                                     else -> "Tài khoản"
@@ -628,6 +671,228 @@ private fun HomePage(onExplore: () -> Unit) {
         item { Text("Khám phá Omlet", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold) }
         item { FeatureCard(Icons.Default.Groups, "Phòng chơi", "Tìm người chơi và lập nhóm Minecraft PE.", Blue) }
         item { FeatureCard(Icons.Default.Videocam, "Khoảnh khắc & phát trực tiếp", "Không gian chia sẻ video đang được phát triển.", Color(0xFF8057E8)) }
+    }
+}
+
+
+private data class SocialPost(
+    val id: String, val authorUid: String, val authorName: String, val text: String,
+    val mediaUrl: String, val mediaType: String, val createdAt: com.google.firebase.Timestamp?
+)
+
+@Composable
+private fun FeedPage(signedIn: Boolean, onLogin: () -> Unit) {
+    val db = remember { FirebaseFirestore.getInstance() }
+    val uid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var authorName by remember(uid) { mutableStateOf(FirebaseAuth.getInstance().currentUser?.email?.substringBefore("@").orEmpty()) }
+    var posts by remember { mutableStateOf<List<SocialPost>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var feedError by remember { mutableStateOf("") }
+    var draft by remember { mutableStateOf("") }
+    var selectedUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedType by remember { mutableStateOf("") }
+    var uploading by remember { mutableStateOf(false) }
+    var uploadStatus by remember { mutableStateOf("") }
+    val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            val mime = context.contentResolver.getType(uri).orEmpty()
+            if (mime.startsWith("image/") || mime.startsWith("video/")) {
+                selectedUri = uri; selectedType = if (mime.startsWith("video/")) "video" else "image"; uploadStatus = ""
+            } else uploadStatus = "Hãy chọn tệp ảnh hoặc video."
+        }
+    }
+    LaunchedEffect(uid, signedIn) {
+        if (signedIn && uid.isNotBlank()) db.collection("userProfiles").document(uid).get()
+            .addOnSuccessListener { profile -> authorName = profile.getString("username")?.takeIf { it.isNotBlank() } ?: authorName }
+    }
+    DisposableEffect(signedIn) {
+        if (!signedIn) { posts = emptyList(); loading = false; onDispose { } }
+        else {
+            loading = true
+            val registration = db.collection("posts").whereEqualTo("visibility", "public")
+                .orderBy("createdAt", com.google.firebase.firestore.Query.Direction.DESCENDING).limit(50)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) { feedError = "Không tải được bảng tin: ${error.message ?: "lỗi Firestore"}"; loading = false }
+                    else {
+                        posts = snapshot?.documents.orEmpty().mapNotNull { doc ->
+                            val owner = doc.getString("authorUid") ?: return@mapNotNull null
+                            SocialPost(doc.id, owner, doc.getString("authorName").orEmpty(), doc.getString("text").orEmpty(),
+                                doc.getString("mediaUrl").orEmpty(), doc.getString("mediaType") ?: "none", doc.getTimestamp("createdAt"))
+                        }
+                        feedError = ""; loading = false
+                    }
+                }
+            onDispose { registration.remove() }
+        }
+    }
+    fun publishPost() {
+        if (!signedIn || uploading) return
+        val body = draft.trim(); val uri = selectedUri
+        if (body.isBlank() && uri == null) { uploadStatus = "Viết nội dung hoặc chọn ảnh/video trước khi đăng."; return }
+        uploading = true; uploadStatus = if (uri != null) "Đang tải media lên..." else "Đang đăng bài..."
+        scope.launch {
+            try {
+                var mediaUrl = ""; var mediaType = "none"
+                if (uri != null) { val uploaded = uploadSocialMediaToCloudinary(context, uri); mediaUrl = uploaded.first; mediaType = uploaded.second }
+                db.collection("posts").add(mapOf(
+                    "authorUid" to uid, "authorName" to authorName, "text" to body,
+                    "mediaUrl" to mediaUrl, "mediaType" to mediaType, "visibility" to "public",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )).addOnSuccessListener {
+                    draft = ""; selectedUri = null; selectedType = ""; uploadStatus = "Đã đăng bài!"; uploading = false
+                }.addOnFailureListener { error ->
+                    uploadStatus = "Không lưu được bài viết: ${error.message ?: "lỗi Firestore"}"; uploading = false
+                }
+            } catch (error: Exception) { uploadStatus = error.message ?: "Không thể đăng bài."; uploading = false }
+        }
+    }
+    LazyColumn(Modifier.fillMaxSize().background(PageBg).padding(horizontal = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(top = 14.dp, bottom = 20.dp)) {
+        item {
+            Column {
+                Text("BẢNG TIN CỘNG ĐỒNG", color = Cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
+                Text("Khoảnh khắc game thủ", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.ExtraBold)
+                Text("Chia sẻ điều đang diễn ra trong thế giới game của bạn.", color = Muted, fontSize = 12.sp)
+            }
+        }
+        item {
+            if (!signedIn) {
+                Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp)).padding(16.dp)) {
+                    Text("Đăng nhập để tham gia cộng đồng", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Đăng nhập để xem và chia sẻ bài viết công khai.", color = Muted, fontSize = 12.sp)
+                    Button(onClick = onLogin, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) { Text("Đăng nhập / Đăng ký") }
+                }
+            } else {
+                Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp))
+                    .border(1.dp, Color(0xFF1D4660), RoundedCornerShape(18.dp)).padding(13.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.AccountCircle, null, tint = Cyan, modifier = Modifier.size(32.dp)); Spacer(Modifier.width(8.dp))
+                        Column { Text(authorName.ifBlank { "Game thủ" }, color = Color.White, fontWeight = FontWeight.Bold); Text("Đang đăng công khai", color = Muted, fontSize = 10.sp) }
+                    }
+                    OutlinedTextField(value = draft, onValueChange = { draft = it.take(2000) }, modifier = Modifier.fillMaxWidth(),
+                        minLines = 2, maxLines = 5, placeholder = { Text("Bạn đang chơi game gì? Chia sẻ khoảnh khắc của bạn...") },
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Cyan, unfocusedBorderColor = Color(0xFF31546D),
+                            focusedTextColor = Color.White, unfocusedTextColor = Color.White))
+                    if (selectedUri != null) Row(Modifier.fillMaxWidth().background(Color(0xFF0A1B2D), RoundedCornerShape(10.dp)).padding(9.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(if (selectedType == "video") Icons.Default.Videocam else Icons.Default.Image, null, tint = Cyan)
+                        Spacer(Modifier.width(8.dp)); Text(if (selectedType == "video") "Đã chọn video" else "Đã chọn ảnh", color = Color.White, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { selectedUri = null; selectedType = "" }) { Icon(Icons.Default.Close, "Bỏ media", tint = Muted) }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(onClick = { mediaPicker.launch("*/*") }, enabled = !uploading) {
+                            Icon(Icons.Default.AddPhotoAlternate, null); Spacer(Modifier.width(5.dp)); Text("Ảnh / Video")
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Button(onClick = { publishPost() }, enabled = !uploading && (draft.isNotBlank() || selectedUri != null)) {
+                            if (uploading) { CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White); Spacer(Modifier.width(7.dp)) }
+                            Text(if (uploading) "Đang đăng" else "Đăng bài")
+                        }
+                    }
+                    if (uploadStatus.isNotBlank()) Text(uploadStatus, color = if (uploadStatus.startsWith("Không")) Color(0xFFFF8A80) else Cyan, fontSize = 11.sp)
+                    Text("Ảnh tối đa 10 MB · Video tối đa 50 MB", color = Muted, fontSize = 10.sp)
+                }
+            }
+        }
+        if (feedError.isNotBlank()) item { Text(feedError, color = Color(0xFFFF8A80), fontSize = 12.sp) }
+        if (loading) item { Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Cyan) } }
+        else if (posts.isEmpty()) item {
+            Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Default.DynamicFeed, null, tint = Muted, modifier = Modifier.size(42.dp)); Spacer(Modifier.height(8.dp))
+                Text("Bảng tin còn yên ắng", color = Color.White, fontWeight = FontWeight.Bold)
+                Text("Hãy đăng bài đầu tiên để mở màn cộng đồng Omlet Reborn!", color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+            }
+        } else items(posts.size) { index -> FeedPostCard(post = posts[index], currentUid = uid, db = db) }
+    }
+}
+
+@Composable
+private fun FeedPostCard(post: SocialPost, currentUid: String, db: FirebaseFirestore) {
+    var liked by remember(post.id, currentUid) { mutableStateOf(false) }
+    var likeCount by remember(post.id) { mutableIntStateOf(0) }
+    var comments by remember(post.id) { mutableStateOf<List<com.google.firebase.firestore.DocumentSnapshot>>(emptyList()) }
+    var commentCount by remember(post.id) { mutableIntStateOf(0) }
+    var showComments by remember(post.id) { mutableStateOf(false) }
+    var commentDraft by remember(post.id) { mutableStateOf("") }
+    var replyTarget by remember(post.id) { mutableStateOf<com.google.firebase.firestore.DocumentSnapshot?>(null) }
+    DisposableEffect(post.id, currentUid) {
+        val likesReg = db.collection("posts").document(post.id).collection("likes").addSnapshotListener { snapshot, _ ->
+            likeCount = snapshot?.size() ?: 0; liked = snapshot?.documents?.any { it.id == currentUid } == true
+        }
+        val commentsReg = db.collection("posts").document(post.id).collection("comments")
+            .orderBy("createdAt", com.google.firebase.firestore.Query.Direction.ASCENDING).limit(100)
+            .addSnapshotListener { snapshot, _ -> comments = snapshot?.documents.orEmpty(); commentCount = snapshot?.size() ?: 0 }
+        onDispose { likesReg.remove(); commentsReg.remove() }
+    }
+    val postRef = db.collection("posts").document(post.id)
+    Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(17.dp))
+        .border(1.dp, Color(0xFF1A3C55), RoundedCornerShape(17.dp)).padding(13.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(38.dp).background(Color(0xFF123B52), CircleShape), contentAlignment = Alignment.Center) { Icon(Icons.Default.Person, null, tint = Cyan) }
+            Spacer(Modifier.width(9.dp))
+            Column(Modifier.weight(1f)) {
+                Text(post.authorName.ifBlank { "Game thủ" }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text(post.createdAt?.toDate()?.let { java.text.SimpleDateFormat("dd/MM/yyyy · HH:mm", Locale.getDefault()).format(it) } ?: "Vừa đăng", color = Muted, fontSize = 10.sp)
+            }
+            Icon(Icons.Default.Public, null, tint = Muted, modifier = Modifier.size(17.dp))
+        }
+        if (post.text.isNotBlank()) Text(post.text, color = Color(0xFFEAF2F8), fontSize = 14.sp, lineHeight = 20.sp)
+        if (post.mediaUrl.isNotBlank() && post.mediaType == "image") AsyncImage(model = post.mediaUrl, contentDescription = "Ảnh bài viết",
+            modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp).clip(RoundedCornerShape(12.dp)), contentScale = androidx.compose.ui.layout.ContentScale.FillWidth)
+        else if (post.mediaUrl.isNotBlank() && post.mediaType == "video") {
+            androidx.compose.ui.viewinterop.AndroidView(factory = { ctx ->
+                android.widget.VideoView(ctx).apply {
+                    setVideoURI(Uri.parse(post.mediaUrl))
+                    setMediaController(android.widget.MediaController(ctx).also { it.setAnchorView(this) })
+                }
+            }, modifier = Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(12.dp)))
+        }
+        Divider(color = Color(0xFF24425A))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = {
+                val likeRef = postRef.collection("likes").document(currentUid)
+                if (liked) likeRef.delete() else likeRef.set(mapOf("uid" to currentUid, "createdAt" to FieldValue.serverTimestamp()))
+            }, enabled = currentUid.isNotBlank()) {
+                Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, null, tint = if (liked) Color(0xFFFF6B81) else Muted)
+                Spacer(Modifier.width(5.dp)); Text("Thích · $likeCount", color = if (liked) Color(0xFFFF8CA0) else Muted)
+            }
+            TextButton(onClick = { showComments = !showComments }) {
+                Icon(Icons.Default.ChatBubbleOutline, null, tint = Muted); Spacer(Modifier.width(5.dp)); Text("Bình luận · $commentCount", color = Muted)
+            }
+        }
+        if (showComments) {
+            Divider(color = Color(0xFF24425A))
+            comments.forEach { comment ->
+                val parentId = comment.getString("parentCommentId").orEmpty()
+                Column(Modifier.fillMaxWidth().padding(start = if (parentId.isBlank()) 0.dp else 18.dp, top = 3.dp, bottom = 3.dp)
+                    .background(Color(0xFF0A1B2D), RoundedCornerShape(10.dp)).padding(9.dp)) {
+                    if (parentId.isNotBlank()) Text("↳ Trả lời ${comment.getString("parentAuthorName").orEmpty()}", color = Cyan, fontSize = 10.sp)
+                    Text(comment.getString("authorName").orEmpty(), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(comment.getString("text").orEmpty(), color = Color(0xFFD6E3EF), fontSize = 12.sp)
+                    TextButton(onClick = { replyTarget = comment }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) { Text("Trả lời", color = Cyan, fontSize = 10.sp) }
+                }
+            }
+            if (replyTarget != null) Text("Đang trả lời ${replyTarget?.getString("authorName").orEmpty()}", color = Cyan, fontSize = 10.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(value = commentDraft, onValueChange = { commentDraft = it.take(500) }, modifier = Modifier.weight(1f), singleLine = true,
+                    placeholder = { Text(if (replyTarget == null) "Viết bình luận..." else "Viết câu trả lời...") },
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Cyan, unfocusedBorderColor = Color(0xFF31546D),
+                        focusedTextColor = Color.White, unfocusedTextColor = Color.White))
+                IconButton(enabled = commentDraft.isNotBlank() && currentUid.isNotBlank(), onClick = {
+                    val parent = replyTarget
+                    postRef.collection("comments").add(mapOf(
+                        "authorUid" to currentUid,
+                        "authorName" to (FirebaseAuth.getInstance().currentUser?.email?.substringBefore("@") ?: "Game thủ"),
+                        "text" to commentDraft.trim(), "parentCommentId" to (parent?.id ?: ""),
+                        "parentAuthorName" to (parent?.getString("authorName") ?: ""),
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )).addOnSuccessListener { commentDraft = ""; replyTarget = null }
+                }) { Icon(Icons.Default.Send, null, tint = Cyan) }
+            }
+        }
     }
 }
 
