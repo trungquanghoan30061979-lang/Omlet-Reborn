@@ -672,6 +672,27 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
     var draft by remember { mutableStateOf("") }
     var info by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    // Ghi metadata người gửi/người nhận ngay khi tạo hội thoại mới để chỉ người nhận
+    // nhìn thấy yêu cầu nhắn tin. Không ghi đè hướng yêu cầu ở các tin nhắn tiếp theo.
+    fun prepareConversation(
+        conversation: com.google.firebase.firestore.DocumentReference,
+        target: ChatFriend
+    ): com.google.android.gms.tasks.Task<Void> {
+        return conversation.get().continueWithTask { task ->
+            if (!task.isSuccessful) throw task.exception ?: IllegalStateException("Không đọc được hội thoại.")
+            val existing = task.result
+            val data = mutableMapOf<String, Any>(
+                "memberUids" to listOf(uid, target.uid).sorted(),
+                "memberNames" to mapOf(uid to myName, target.uid to target.username)
+            )
+            if (!existing.exists()) {
+                data["requestFromUid"] = uid
+                data["requestToUid"] = target.uid
+                data["requestStatus"] = "pending"
+            }
+            conversation.set(data, com.google.firebase.firestore.SetOptions.merge())
+        }
+    }
     var uploadingChatImage by remember { mutableStateOf(false) }
     var messageLimitReached by remember { mutableStateOf(false) }
     var pendingMessageRequests by remember { mutableStateOf<List<ChatFriend>>(emptyList()) }
@@ -689,10 +710,7 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                     val imageUrl = uploadImageToCloudinary(context, uri)
                     val conversation = db.collection("conversations").document(cid)
                     val memberIds = listOf(uid, target.uid).sorted()
-                    conversation.set(
-                        mapOf("memberUids" to memberIds, "memberNames" to mapOf(uid to myName, target.uid to target.username)),
-                        com.google.firebase.firestore.SetOptions.merge()
-                    ).continueWithTask {
+                    prepareConversation(conversation, target).continueWithTask {
                         conversation.collection("messages").add(mapOf(
                             "senderUid" to uid, "senderName" to myName, "text" to "",
                             "imageUrl" to imageUrl, "createdAt" to FieldValue.serverTimestamp()
@@ -1314,10 +1332,7 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                             val convo=db.collection("conversations").document(cid)
                             val ids=listOf(uid,person.uid).sorted()
                             val textToSend=draft.trim()
-                            convo.set(
-                                mapOf("memberUids" to ids,"memberNames" to mapOf(uid to myName,person.uid to person.username)),
-                                com.google.firebase.firestore.SetOptions.merge()
-                            ).continueWithTask {
+                            prepareConversation(convo, person).continueWithTask {
                                 convo.collection("messages").add(
                                     mapOf("senderUid" to uid,"senderName" to myName,"text" to textToSend,"createdAt" to FieldValue.serverTimestamp())
                                 )
@@ -1344,10 +1359,7 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                         }
                         val cid=listOf(uid,person.uid).sorted().joinToString("_")
                         val convo=db.collection("conversations").document(cid)
-                        convo.set(
-                            mapOf("memberUids" to listOf(uid,person.uid).sorted(),"memberNames" to mapOf(uid to myName,person.uid to person.username)),
-                            com.google.firebase.firestore.SetOptions.merge()
-                        ).continueWithTask {
+                        prepareConversation(convo, person).continueWithTask {
                             convo.collection("messages").add(mapOf(
                                 "senderUid" to uid,"senderName" to myName,"text" to "👍","createdAt" to FieldValue.serverTimestamp()
                             ))
