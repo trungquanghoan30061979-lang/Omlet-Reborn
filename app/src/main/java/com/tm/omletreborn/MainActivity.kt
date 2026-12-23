@@ -734,24 +734,50 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
         }
     }
 
-    // Lắng nghe các hội thoại với người chưa là bạn bè (tin nhắn từ người lạ).
+    // Chỉ người NHẬN tin nhắn đầu tiên mới thấy yêu cầu nhắn tin và được phép chấp nhận.
+    // Với hội thoại cũ chưa có metadata, xác định người gửi bằng tin nhắn đầu tiên.
     DisposableEffect(uid, friends) {
         if (!signedIn || uid.isBlank()) { onDispose { } }
         else {
             val reg = db.collection("conversations")
                 .whereArrayContains("memberUids", uid)
                 .addSnapshotListener { snap, _ ->
-                    val requests = mutableListOf<ChatFriend>()
-                    snap?.documents?.forEach { doc ->
-                        val members = doc.get("memberUids") as? List<*> ?: return@forEach
-                        val otherUid = members.firstOrNull { it != uid } as? String ?: return@forEach
-                        if (otherUid.isNotBlank() && !friends.any { it.uid == otherUid }) {
+                    val pending = java.util.concurrent.ConcurrentHashMap<String, ChatFriend>()
+                    val docs = snap?.documents.orEmpty().filter { doc ->
+                        val members = doc.get("memberUids") as? List<*> ?: emptyList<Any>()
+                        val otherUid = members.firstOrNull { it != uid } as? String
+                        otherUid != null && otherUid.isNotBlank() && !friends.any { it.uid == otherUid }
+                            && doc.getString("requestStatus") != "accepted"
+                    }
+                    if (docs.isEmpty()) {
+                        pendingMessageRequests = emptyList()
+                    } else {
+                        docs.forEach { doc ->
+                            val members = doc.get("memberUids") as? List<*> ?: emptyList<Any>()
+                            val otherUid = members.firstOrNull { it != uid } as? String ?: return@forEach
                             val name = (doc.get("memberNames") as? Map<*, *>)?.get(otherUid) as? String
                                 ?: "Người chơi"
-                            requests.add(ChatFriend(otherUid, name))
+                            val senderUid = doc.getString("requestFromUid")
+                            val recipientUid = doc.getString("requestToUid")
+                            if (!senderUid.isNullOrBlank() && !recipientUid.isNullOrBlank()) {
+                                if (recipientUid == uid && senderUid == otherUid) {
+                                    pending[otherUid] = ChatFriend(otherUid, name)
+                                }
+                            } else {
+                                doc.reference.collection("messages").orderBy("createdAt")
+                                    .limit(1).get()
+                                    .addOnSuccessListener { first ->
+                                        val firstSender = first.documents.firstOrNull()?.getString("senderUid")
+                                        if (firstSender == otherUid) {
+                                            pending[otherUid] = ChatFriend(otherUid, name)
+                                        } else {
+                                            pending.remove(otherUid)
+                                        }
+                                        pendingMessageRequests = pending.values.toList()
+                                    }
+                            }
                         }
                     }
-                    pendingMessageRequests = requests
                 }
             onDispose { reg.remove() }
         }
@@ -1090,16 +1116,22 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                         TextButton(onClick={
                             val cid=listOf(uid,person.uid).sorted().joinToString("_")
                             db.runBatch { batch ->
-                                // Cho phép = tự động follow người đó (một chiều).
+                                // Người đang đăng nhập là người nhận yêu cầu, nên chính họ mới chấp nhận.
+                                batch.set(db.collection("conversations").document(cid), mapOf(
+                                    "requestStatus" to "accepted",
+                                    "requestAcceptedBy" to uid,
+                                    "requestAcceptedAt" to FieldValue.serverTimestamp()
+                                ), com.google.firebase.firestore.SetOptions.merge())
+                                // Khi cho phép, người nhận follow người đã gửi yêu cầu.
                                 batch.set(db.collection("users").document(uid).collection("following").document(person.uid),
                                     mapOf("targetUid" to person.uid,"targetUsername" to person.username,"createdAt" to FieldValue.serverTimestamp()))
                                 batch.set(db.collection("users").document(person.uid).collection("followers").document(uid),
                                     mapOf("followerUid" to uid,"followerUsername" to myName,"createdAt" to FieldValue.serverTimestamp()))
                             }.addOnSuccessListener {
                                 pendingMessageRequests = pendingMessageRequests.filterNot { it.uid == person.uid }
-                                info="Đã cho phép ${person.username} nhắn tin và theo dõi."
+                                info="Đã chấp nhận yêu cầu nhắn tin từ ${person.username}."
                             }.addOnFailureListener { error ->
-                                info="Lỗi cho phép: ${error.message ?: error.javaClass.simpleName}"
+                                info="Lỗi chấp nhận yêu cầu: ${error.message ?: error.javaClass.simpleName}"
                             }
                         }) { Text("Cho phép") }
                         TextButton(onClick={
@@ -1390,6 +1422,7 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                                     color=Color.White,fontWeight=FontWeight.Bold)
                             }
                             Button(onClick={
+                                viewingProfile = null
                                 selected = target
                                 onConversationOpenChange(true)
                             },modifier=Modifier.weight(1f),
@@ -1400,12 +1433,12 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                         }
                         Spacer(Modifier.height(20.dp))
                     }
-                    Box(Modifier.fillMaxWidth().background(Panel,RoundedCornerShape(16.dp))
-                        .border(1.dp,Color(0xFF183A60),RoundedCornerShape(16.dp)).padding(16.dp)) {
+                    Column(Modifier.fillMaxWidth().background(Panel,RoundedCornerShape(16.dp))
+                        .border(1.dp,Color(0xFF183A60),RoundedCornerShape(16.dp)).padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         Text("TIỂU SỬ",color=Cyan,fontSize=11.sp,fontWeight=FontWeight.Bold)
-                        Spacer(Modifier.height(6.dp))
                         Text(if(profileBio.isBlank()) "Chưa có tiểu sử." else profileBio,
-                            color=Color.White,fontSize=14.sp)
+                            color=Color.White,fontSize=14.sp,lineHeight=20.sp)
                     }
                     Spacer(Modifier.height(24.dp))
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
