@@ -1,5 +1,5 @@
 name: Build Omlet Reborn APK
-# Rebuild requested on 2026-11-28
+# Rebuild and verify follow/friendship fixes on 2026-12-23
 
 on:
   workflow_dispatch:
