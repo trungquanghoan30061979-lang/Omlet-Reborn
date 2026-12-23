@@ -695,6 +695,7 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
     }
     var uploadingChatImage by remember { mutableStateOf(false) }
     var messageLimitReached by remember { mutableStateOf(false) }
+    var messageRequestAccepted by remember { mutableStateOf(false) }
     var pendingMessageRequests by remember { mutableStateOf<List<ChatFriend>>(emptyList()) }
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null && selected != null) {
@@ -963,23 +964,27 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
         }
     }
 
-    DisposableEffect(selected?.uid) {
+    DisposableEffect(selected?.uid, friends, messageRequestAccepted) {
         val target = selected
-        if (target == null) { messages = emptyList(); onDispose { } }
-        else {
+        if (target == null) {
+            messages = emptyList()
+            messageRequestAccepted = false
+            messageLimitReached = false
+            onDispose { }
+        } else {
             val cid = listOf(uid, target.uid).sorted().joinToString("_")
-            val reg = db.collection("conversations").document(cid).collection("messages").orderBy("createdAt").limit(100)
+            val conversation = db.collection("conversations").document(cid)
+            val conversationReg = conversation.addSnapshotListener { doc, _ ->
+                messageRequestAccepted = doc?.getString("requestStatus") == "accepted"
+            }
+            val messagesReg = conversation.collection("messages").orderBy("createdAt").limit(100)
                 .addSnapshotListener { snap, _ ->
                     messages = snap?.documents ?: emptyList()
                     val isFriend = friends.any { it.uid == target.uid }
-                    if (!isFriend) {
-                        val mySent = snap?.documents?.count { it.getString("senderUid") == uid } ?: 0
-                        messageLimitReached = mySent >= 3
-                    } else {
-                        messageLimitReached = false
-                    }
+                    val mySent = snap?.documents?.count { it.getString("senderUid") == uid } ?: 0
+                    messageLimitReached = !isFriend && !messageRequestAccepted && mySent >= 3
                 }
-            onDispose { reg.remove() }
+            onDispose { conversationReg.remove(); messagesReg.remove() }
         }
     }
 
