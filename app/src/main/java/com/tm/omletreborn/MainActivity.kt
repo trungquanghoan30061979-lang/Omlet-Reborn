@@ -859,7 +859,13 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                 .addSnapshotListener { snap, _ -> followingCount = snap?.size() ?: 0 })
             if (uid.isNotBlank()) {
                 regs.add(db.collection("users").document(uid).collection("following").document(target.uid)
-                    .addSnapshotListener { snap, _ -> isFollowing = snap?.exists() == true })
+                    .addSnapshotListener { snap, error ->
+                        if (error != null) {
+                            info = "Không tải được trạng thái follow: ${error.message ?: error.javaClass.simpleName}"
+                        } else {
+                            isFollowing = snap?.exists() == true
+                        }
+                    })
             }
             onDispose { regs.forEach { it.remove() } }
         }
@@ -868,27 +874,33 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
     fun toggleFollow(target: ChatFriend) {
         if (!signedIn || uid.isBlank() || followBusy || target.uid == uid) return
         followBusy = true
-        val wasFollowing = isFollowing
         val myFollowRef = db.collection("users").document(uid).collection("following").document(target.uid)
         val theirFollowerRef = db.collection("users").document(target.uid).collection("followers").document(uid)
-        val batch = db.batch()
-        if (wasFollowing) {
-            batch.delete(myFollowRef)
-            batch.delete(theirFollowerRef)
-        } else {
-            batch.set(myFollowRef, mapOf(
-                "targetUid" to target.uid,
-                "targetUsername" to target.username,
-                "createdAt" to FieldValue.serverTimestamp()
-            ))
-            batch.set(theirFollowerRef, mapOf(
-                "followerUid" to uid,
-                "followerUsername" to myName,
-                "createdAt" to FieldValue.serverTimestamp()
-            ))
-        }
-        batch.commit().addOnSuccessListener {
-            isFollowing = !wasFollowing
+
+        // Read the canonical following edge on the server before deciding whether
+        // to follow or unfollow. The paired follower edge is repaired in the same
+        // transaction, even if an earlier partial/legacy state left it inconsistent.
+        db.runTransaction { transaction ->
+            val currentFollowing = transaction.get(myFollowRef).exists()
+            transaction.get(theirFollowerRef)
+            if (currentFollowing) {
+                transaction.delete(myFollowRef)
+                transaction.delete(theirFollowerRef)
+            } else {
+                transaction.set(myFollowRef, mapOf(
+                    "targetUid" to target.uid,
+                    "targetUsername" to target.username,
+                    "createdAt" to FieldValue.serverTimestamp()
+                ))
+                transaction.set(theirFollowerRef, mapOf(
+                    "followerUid" to uid,
+                    "followerUsername" to myName,
+                    "createdAt" to FieldValue.serverTimestamp()
+                ))
+            }
+            !currentFollowing
+        }.addOnSuccessListener { nowFollowing ->
+            isFollowing = nowFollowing
             followBusy = false
         }.addOnFailureListener { error ->
             info = "Không cập nhật được trạng thái follow: ${error.message ?: error.javaClass.simpleName}"
