@@ -805,12 +805,12 @@ private fun FeedPage(signedIn: Boolean, onLogin: () -> Unit) {
                 Text("Bảng tin còn yên ắng", color = Color.White, fontWeight = FontWeight.Bold)
                 Text("Hãy đăng bài đầu tiên để mở màn cộng đồng Omlet Reborn!", color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center)
             }
-        } else items(posts.size) { index -> FeedPostCard(post = posts[index], currentUid = uid, db = db) }
+        } else items(posts.size) { index -> FeedPostCard(post = posts[index], currentUid = uid, currentUserName = authorName, db = db) }
     }
 }
 
 @Composable
-private fun FeedPostCard(post: SocialPost, currentUid: String, db: FirebaseFirestore) {
+private fun FeedPostCard(post: SocialPost, currentUid: String, currentUserName: String, db: FirebaseFirestore) {
     var liked by remember(post.id, currentUid) { mutableStateOf(false) }
     var likeCount by remember(post.id) { mutableIntStateOf(0) }
     var comments by remember(post.id) { mutableStateOf<List<com.google.firebase.firestore.DocumentSnapshot>>(emptyList()) }
@@ -885,7 +885,7 @@ private fun FeedPostCard(post: SocialPost, currentUid: String, db: FirebaseFires
                     val parent = replyTarget
                     postRef.collection("comments").add(mapOf(
                         "authorUid" to currentUid,
-                        "authorName" to (FirebaseAuth.getInstance().currentUser?.email?.substringBefore("@") ?: "Game thủ"),
+                        "authorName" to currentUserName.ifBlank { "Game thủ" },
                         "text" to commentDraft.trim(), "parentCommentId" to (parent?.id ?: ""),
                         "parentAuthorName" to (parent?.getString("authorName") ?: ""),
                         "createdAt" to FieldValue.serverTimestamp()
