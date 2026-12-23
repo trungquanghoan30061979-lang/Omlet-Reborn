@@ -671,31 +671,31 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
     var messages by remember { mutableStateOf<List<com.google.firebase.firestore.DocumentSnapshot>>(emptyList()) }
     var draft by remember { mutableStateOf("") }
     var info by remember { mutableStateOf("") }
+    var messageRequestAccepted by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     // Ghi metadata người gửi/người nhận ngay khi tạo hội thoại mới để chỉ người nhận
     // nhìn thấy yêu cầu nhắn tin. Không ghi đè hướng yêu cầu ở các tin nhắn tiếp theo.
+    // Không đọc conversation trước khi ghi: get() trên document chưa tồn tại
+    // có thể bị Rules từ chối. set(merge) tạo hội thoại mới hoặc cập nhật metadata.
+    // Chỉ ghi requestFromUid/requestToUid khi yêu cầu còn pending; sau khi chấp nhận
+    // không ghi đè chiều yêu cầu ban đầu.
     fun prepareConversation(
         conversation: com.google.firebase.firestore.DocumentReference,
         target: ChatFriend
     ): com.google.android.gms.tasks.Task<Void> {
-        return conversation.get().continueWithTask { task ->
-            if (!task.isSuccessful) throw task.exception ?: IllegalStateException("Không đọc được hội thoại.")
-            val existing = task.result
-            val data = mutableMapOf<String, Any>(
-                "memberUids" to listOf(uid, target.uid).sorted(),
-                "memberNames" to mapOf(uid to myName, target.uid to target.username)
-            )
-            if (!existing.exists()) {
-                data["requestFromUid"] = uid
-                data["requestToUid"] = target.uid
-                data["requestStatus"] = "pending"
-            }
-            conversation.set(data, com.google.firebase.firestore.SetOptions.merge())
+        val data = mutableMapOf<String, Any>(
+            "memberUids" to listOf(uid, target.uid).sorted(),
+            "memberNames" to mapOf(uid to myName, target.uid to target.username)
+        )
+        if (!messageRequestAccepted && friends.none { it.uid == target.uid }) {
+            data["requestFromUid"] = uid
+            data["requestToUid"] = target.uid
+            data["requestStatus"] = "pending"
         }
+        return conversation.set(data, com.google.firebase.firestore.SetOptions.merge())
     }
     var uploadingChatImage by remember { mutableStateOf(false) }
     var messageLimitReached by remember { mutableStateOf(false) }
-    var messageRequestAccepted by remember { mutableStateOf(false) }
     var pendingMessageRequests by remember { mutableStateOf<List<ChatFriend>>(emptyList()) }
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null && selected != null) {
