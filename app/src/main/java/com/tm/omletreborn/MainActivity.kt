@@ -930,8 +930,8 @@ private fun FeedPage(signedIn: Boolean, onLogin: () -> Unit, showCreateChooserOn
             var dragDistance by remember { mutableFloatStateOf(0f) }
             val currentVideo = videoPosts[activeIndex]
             Box(Modifier.fillMaxSize().background(Color.Black).pointerInput(activeIndex, videoPosts.size) {
-                androidx.compose.foundation.gestures.detectVerticalDragGestures(
-                    onVerticalDrag = { _, amount -> dragDistance += amount },
+                androidx.compose.foundation.gestures.detectDragGestures(
+                    onDrag = { _, dragAmount -> dragDistance += dragAmount.y },
                     onDragEnd = {
                         if (dragDistance < -55f) activeIndex = (activeIndex + 1).coerceAtMost(videoPosts.lastIndex)
                         if (dragDistance > 55f) activeIndex = (activeIndex - 1).coerceAtLeast(0)
