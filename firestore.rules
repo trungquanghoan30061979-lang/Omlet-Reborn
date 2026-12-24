@@ -322,6 +322,11 @@ service cloud.firestore {
           && request.resource.data.isPinned is bool
           && request.resource.data.pinnedBy == request.auth.uid
           && (request.resource.data.isPinned == false || request.resource.data.pinnedAt == request.time))
+        || (isDev()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['visibility', 'sharedToAllAt', 'sharedToAllBy'])
+          && request.resource.data.visibility == 'public'
+          && request.resource.data.sharedToAllAt == request.time
+          && request.resource.data.sharedToAllBy == request.auth.uid)
       );
       allow delete: if signedIn() && (resource.data.authorUid == request.auth.uid || isDev());
 
