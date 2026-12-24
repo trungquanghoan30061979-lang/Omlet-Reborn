@@ -2,6 +2,8 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
+    // Exclusive DEV account. Never expose role assignment to client-writable profile data.
+    function isDev() { return signedIn() && request.auth.uid == 'vIWSf5d8UkRgTvnyOWJNmN9lD0H3'; }
     // Username lookup is public so a user can sign in without entering an email.
     match /usernames/{username} {
       allow get: if true;
@@ -310,12 +312,18 @@ service cloud.firestore {
             ? request.resource.data.mediaUrl == ''
             : request.resource.data.mediaUrl.matches('https://res[.]cloudinary[.]com/ds1ujedl/.*')
         );
-      allow update: if signedIn()
-        && resource.data.authorUid == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'updatedAt'])
-        && request.resource.data.text is string
-        && request.resource.data.text.size() <= 2000;
-      allow delete: if signedIn() && resource.data.authorUid == request.auth.uid;
+      allow update: if signedIn() && (
+        (resource.data.authorUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'updatedAt'])
+          && request.resource.data.text is string
+          && request.resource.data.text.size() <= 2000)
+        || (isDev()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isPinned', 'pinnedAt', 'pinnedBy'])
+          && request.resource.data.isPinned is bool
+          && request.resource.data.pinnedBy == request.auth.uid
+          && (request.resource.data.isPinned == false || request.resource.data.pinnedAt == request.time))
+      );
+      allow delete: if signedIn() && (resource.data.authorUid == request.auth.uid || isDev());
 
       match /likes/{likerUid} {
         allow get, list: if signedIn();
@@ -345,6 +353,39 @@ service cloud.firestore {
           && request.resource.data.createdAt == request.time;
         allow update, delete: if signedIn() && resource.data.authorUid == request.auth.uid;
       }
+    }
+    // DEV-only moderation and broadcast records. Clients cannot grant themselves privileges.
+    match /userModeration/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || isDev());
+      allow list: if isDev();
+      allow create, update: if isDev()
+        && request.resource.data.keys().hasOnly(['isBanned', 'permanent', 'banUntil', 'reason', 'updatedAt', 'updatedBy'])
+        && request.resource.data.isBanned is bool
+        && request.resource.data.permanent is bool
+        && request.resource.data.reason is string
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && (request.resource.data.permanent == true || request.resource.data.banUntil is timestamp);
+      allow delete: if isDev();
+    }
+    match /systemNotifications/{notificationId} {
+      allow get, list: if signedIn();
+      allow create: if isDev()
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 100
+        && request.resource.data.body is string
+        && request.resource.data.body.size() <= 1000
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.createdBy == request.auth.uid;
+      allow update, delete: if isDev();
+    }
+    match /devAuditLogs/{logId} {
+      allow get, list: if isDev();
+      allow create: if isDev()
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
     }
     match /rooms/{roomId} {
       allow read: if signedIn();
