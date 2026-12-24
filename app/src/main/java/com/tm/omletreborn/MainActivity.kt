@@ -91,12 +91,12 @@ private fun NameWithDevBadge(
         Text(name.ifBlank { "Game thủ" }, color = nameColor, fontWeight = nameWeight, fontSize = nameSize)
         if (accountUid == OMLET_DEV_UID) {
             Text(
-                "4",
+                "DEV",
                 color = Color.White,
-                fontSize = (nameSize.value - 1f).coerceAtLeast(10f).sp,
-                fontWeight = FontWeight.Black,
-                modifier = Modifier.background(Color(0xFF087BFF), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                fontSize = (nameSize.value - 3f).coerceAtLeast(9f).sp,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier.background(Color(0xFF159447), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
             )
         }
     }
@@ -575,7 +575,7 @@ fun OmletApp(openNotificationsInitially: Boolean = false) {
                             }
                         )
                         "rooms" -> RoomsPage(signedIn, userEmail, { page = "login" })
-                        "create_post" -> FeedPage(signedIn, { page = "login" })
+                        "create_post" -> FeedPage(signedIn, { page = "login" }, showCreateChooserOnOpen = true)
                         "chat" -> ChatPage(signedIn, { page = "login" }, { chatConversationOpen = it })
                         "notifications" -> NotificationsPage(signedIn, { page = "login" }, { page = "chat" })
                         "profile" -> ProfilePage(signedIn, userEmail, authReady,
@@ -729,7 +729,7 @@ private data class SocialPost(
 )
 
 @Composable
-private fun FeedPage(signedIn: Boolean, onLogin: () -> Unit) {
+private fun FeedPage(signedIn: Boolean, onLogin: () -> Unit, showCreateChooserOnOpen: Boolean = false) {
     val db = remember { FirebaseFirestore.getInstance() }
     val uid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -743,6 +743,9 @@ private fun FeedPage(signedIn: Boolean, onLogin: () -> Unit) {
     var selectedType by remember { mutableStateOf("") }
     var uploading by remember { mutableStateOf(false) }
     var uploadStatus by remember { mutableStateOf("") }
+    var showCreateChooser by remember(showCreateChooserOnOpen) { mutableStateOf(showCreateChooserOnOpen) }
+    var showVideoSwipe by remember { mutableStateOf(false) }
+    var selectedVideoIndex by remember { mutableIntStateOf(0) }
     val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             val mime = context.contentResolver.getType(uri).orEmpty()
@@ -796,6 +799,7 @@ private fun FeedPage(signedIn: Boolean, onLogin: () -> Unit) {
             } catch (error: Exception) { uploadStatus = error.message ?: "Không thể đăng bài."; uploading = false }
         }
     }
+    val videoPosts = remember(posts) { posts.filter { it.mediaType == "video" && it.mediaUrl.isNotBlank() }.shuffled() }
     LazyColumn(Modifier.fillMaxSize().background(PageBg).padding(horizontal = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(top = 14.dp, bottom = 20.dp)) {
         item {
@@ -805,6 +809,48 @@ private fun FeedPage(signedIn: Boolean, onLogin: () -> Unit) {
                 Text("Chia sẻ điều đang diễn ra trong thế giới game của bạn.", color = Muted, fontSize = 12.sp)
             }
         }
+        item {
+            Row(Modifier.fillMaxWidth().height(205.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    Modifier.width(132.dp).fillMaxHeight().clip(RoundedCornerShape(22.dp))
+                        .background(Brush.verticalGradient(listOf(Color(0xFF17283A), Color(0xFF05080E))))
+                        .clickable { if (signedIn) mediaPicker.launch("image/*") else onLogin() }.padding(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Icon(Icons.Default.AccountCircle, null, tint = Color(0xFFEAF2F8), modifier = Modifier.size(58.dp))
+                    Box(Modifier.size(52.dp).background(Blue, CircleShape), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Add, "Tạo tin", tint = Color.White, modifier = Modifier.size(34.dp))
+                    }
+                    Text("Tạo tin", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                }
+                if (videoPosts.isEmpty()) {
+                    repeat(2) {
+                        Box(Modifier.width(132.dp).fillMaxHeight().clip(RoundedCornerShape(22.dp)).background(Panel), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(Icons.Default.PlayCircle, null, tint = Muted, modifier = Modifier.size(36.dp))
+                                Text("Video", color = Muted, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                } else {
+                    videoPosts.take(8).forEachIndexed { index, video ->
+                        Column(
+                            Modifier.width(132.dp).fillMaxHeight().clip(RoundedCornerShape(22.dp))
+                                .background(Panel).clickable { selectedVideoIndex = index; showVideoSwipe = true }.padding(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.PlayCircleFilled, null, tint = Color.White, modifier = Modifier.size(48.dp))
+                            }
+                            Text(video.authorName.ifBlank { "Game thủ" }, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+        item { Text("Video", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold) }
         item {
             if (!signedIn) {
                 Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp)).padding(16.dp)) {
@@ -854,6 +900,68 @@ private fun FeedPage(signedIn: Boolean, onLogin: () -> Unit) {
                 Text("Hãy đăng bài đầu tiên để mở màn cộng đồng Omlet Reborn!", color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center)
             }
         } else items(posts.size) { index -> FeedPostCard(post = posts[index], currentUid = uid, currentUserName = authorName, db = db) }
+    }
+    if (showCreateChooser) {
+        Dialog(onDismissRequest = { showCreateChooser = false }) {
+            Column(
+                Modifier.fillMaxWidth().background(Color(0xFF0B1D34), RoundedCornerShape(26.dp))
+                    .border(1.dp, Color(0xFF183D60), RoundedCornerShape(26.dp)).padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color(0xFF102946))
+                    .clickable { showCreateChooser = false; if (signedIn) mediaPicker.launch("video/*") else onLogin() }
+                    .padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.VideoLibrary, null, tint = Color.White, modifier = Modifier.size(54.dp))
+                    Spacer(Modifier.width(14.dp))
+                    Text("Đăng video", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                }
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color(0xFF102946))
+                    .clickable { showCreateChooser = false }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.MenuBook, null, tint = Color.White, modifier = Modifier.size(54.dp))
+                    Spacer(Modifier.width(14.dp))
+                    Text("Đăng bài viết", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                }
+            }
+        }
+    }
+    if (showVideoSwipe && videoPosts.isNotEmpty()) {
+        Dialog(onDismissRequest = { showVideoSwipe = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            var activeIndex by remember { mutableIntStateOf(selectedVideoIndex.coerceIn(videoPosts.indices)) }
+            var dragDistance by remember { mutableFloatStateOf(0f) }
+            val currentVideo = videoPosts[activeIndex]
+            Box(Modifier.fillMaxSize().background(Color.Black).pointerInput(activeIndex, videoPosts.size) {
+                androidx.compose.foundation.gestures.detectVerticalDragGestures(
+                    onVerticalDrag = { _, amount -> dragDistance += amount },
+                    onDragEnd = {
+                        if (dragDistance < -55f) activeIndex = (activeIndex + 1).coerceAtMost(videoPosts.lastIndex)
+                        if (dragDistance > 55f) activeIndex = (activeIndex - 1).coerceAtLeast(0)
+                        dragDistance = 0f
+                    }
+                )
+            }) {
+                androidx.compose.ui.viewinterop.AndroidView(factory = { ctx ->
+                    android.widget.VideoView(ctx).apply {
+                        setVideoURI(Uri.parse(currentVideo.mediaUrl))
+                        setOnPreparedListener { player -> player.isLooping = true; start() }
+                    }
+                }, update = { view ->
+                    if (view.tag != currentVideo.id) {
+                        view.tag = currentVideo.id
+                        view.setVideoURI(Uri.parse(currentVideo.mediaUrl))
+                        view.setOnPreparedListener { player -> player.isLooping = true; view.start() }
+                    }
+                }, modifier = Modifier.fillMaxSize())
+                IconButton(onClick = { showVideoSwipe = false }, modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)) {
+                    Icon(Icons.Default.Close, "Đóng video", tint = Color.White)
+                }
+                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000)))).padding(20.dp)) {
+                    Text(currentVideo.authorName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Text(currentVideo.text, color = Color.White, fontSize = 14.sp, maxLines = 3)
+                    Text("Vuốt lên để xem video tiếp theo", color = Color.LightGray, fontSize = 11.sp)
+                }
+            }
+        }
     }
 }
 
