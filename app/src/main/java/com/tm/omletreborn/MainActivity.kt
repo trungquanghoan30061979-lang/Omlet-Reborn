@@ -77,6 +77,31 @@ private val Cyan = Color(0xFF36C5F0)
 private val Muted = Color(0xFFA9B9CC)
 private val PageBg = Color(0xFF050D19)
 
+private const val OMLET_DEV_UID = "vIWSf5d8UkRgTvnyOWJNmN9lD0H3"
+
+@Composable
+private fun NameWithDevBadge(
+    name: String,
+    accountUid: String,
+    nameColor: Color = Color.White,
+    nameSize: androidx.compose.ui.unit.TextUnit = 13.sp,
+    nameWeight: FontWeight = FontWeight.Bold
+) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(name.ifBlank { "Game thủ" }, color = nameColor, fontWeight = nameWeight, fontSize = nameSize)
+        if (accountUid == OMLET_DEV_UID) {
+            Text(
+                "[Dev]",
+                color = Color.White,
+                fontSize = (nameSize.value - 2f).coerceAtLeast(9f).sp,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier.background(Color(0xFF087BFF), RoundedCornerShape(5.dp))
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+            )
+        }
+    }
+}
+
 
 private const val OMLET_NOTIFICATION_CHANNEL = "omlet_updates"
 
@@ -857,7 +882,7 @@ private fun FeedPostCard(post: SocialPost, currentUid: String, currentUserName: 
             Box(Modifier.size(38.dp).background(Color(0xFF123B52), CircleShape), contentAlignment = Alignment.Center) { Icon(Icons.Default.Person, null, tint = Cyan) }
             Spacer(Modifier.width(9.dp))
             Column(Modifier.weight(1f)) {
-                Text(post.authorName.ifBlank { "Game thủ" }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                NameWithDevBadge(post.authorName, post.authorUid, nameSize = 13.sp)
                 Text(post.createdAt?.toDate()?.let { java.text.SimpleDateFormat("dd/MM/yyyy · HH:mm", Locale.getDefault()).format(it) } ?: "Vừa đăng", color = Muted, fontSize = 10.sp)
             }
             Icon(Icons.Default.Public, null, tint = Muted, modifier = Modifier.size(17.dp))
@@ -893,7 +918,7 @@ private fun FeedPostCard(post: SocialPost, currentUid: String, currentUserName: 
                 Column(Modifier.fillMaxWidth().padding(start = if (parentId.isBlank()) 0.dp else 18.dp, top = 3.dp, bottom = 3.dp)
                     .background(Color(0xFF0A1B2D), RoundedCornerShape(10.dp)).padding(9.dp)) {
                     if (parentId.isNotBlank()) Text("↳ Trả lời ${comment.getString("parentAuthorName").orEmpty()}", color = Cyan, fontSize = 10.sp)
-                    Text(comment.getString("authorName").orEmpty(), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    NameWithDevBadge(comment.getString("authorName").orEmpty(), comment.getString("authorUid").orEmpty(), nameSize = 11.sp)
                     Text(comment.getString("text").orEmpty(), color = Color(0xFFD6E3EF), fontSize = 12.sp)
                     TextButton(onClick = { replyTarget = comment }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) { Text("Trả lời", color = Cyan, fontSize = 10.sp) }
                 }
@@ -1326,7 +1351,7 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                                 ) else Icon(Icons.Default.Person, null, tint = Cyan)
                             }
                             Spacer(Modifier.width(10.dp))
-                            Text(person.username, Modifier.weight(1f), color = Color.White, fontWeight = FontWeight.SemiBold)
+                            Row(Modifier.weight(1f)) { NameWithDevBadge(person.username, person.uid, nameWeight = FontWeight.SemiBold) }
                             if (alreadyFriend) {
                                 Text("Bạn bè", color = Cyan, fontSize = 12.sp)
                             } else {
@@ -1377,7 +1402,7 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                 Text("LỜI MỜI KẾT BẠN",color=Cyan,fontWeight=FontWeight.Bold,fontSize=12.sp)
                 requests.forEach { person ->
                     Row(Modifier.fillMaxWidth().padding(vertical=3.dp).background(Panel,RoundedCornerShape(10.dp)).padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
-                        Text(person.username,Modifier.weight(1f),color=Color.White)
+                        Row(Modifier.weight(1f)) { NameWithDevBadge(person.username, person.uid) }
                         TextButton(onClick={
                             val ids=listOf(uid,person.uid).sorted()
                             val edge=db.collection("friendships").document(ids.joinToString("_"))
@@ -1469,7 +1494,7 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                         }
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f).clickable { viewingProfile = person }) {
-                            Text(person.username,color=Color.White,fontWeight=FontWeight.Bold)
+                            NameWithDevBadge(person.username, person.uid)
                             Text(if(friendOnline[person.uid] == true) "● ĐANG HOẠT ĐỘNG" else "● NGOẠI TUYẾN",
                                 color=if(friendOnline[person.uid] == true) Color(0xFF45D483) else Muted,
                                 fontSize=9.sp,fontWeight=FontWeight.Bold)
@@ -1691,7 +1716,7 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                         else Icon(Icons.Default.Person,null,tint=Cyan,modifier=Modifier.size(84.dp))
                     }
                     Spacer(Modifier.height(16.dp))
-                    Text(profileName,color=Color.White,fontSize=24.sp,fontWeight=FontWeight.Bold)
+                    NameWithDevBadge(profileName, target.uid, nameSize=24.sp)
                     Text("@" + normalizeUsernameForSearch(profileName),color=Cyan,fontSize=14.sp)
                     Spacer(Modifier.height(8.dp))
                     Text(if(friendOnline[target.uid] == true) "● ĐANG HOẠT ĐỘNG" else "● NGOẠI TUYẾN",
@@ -2566,7 +2591,7 @@ private fun ProfilePage(
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(displayName, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+                    NameWithDevBadge(displayName, uid, nameSize = 24.sp, nameWeight = FontWeight.ExtraBold)
                     Text("@" + normalizeUsernameForSearch(displayName), color = Muted, fontSize = 13.sp)
                 }
                 Box(
