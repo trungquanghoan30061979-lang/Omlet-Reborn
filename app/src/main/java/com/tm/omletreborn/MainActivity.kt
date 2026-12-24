@@ -859,6 +859,9 @@ private fun FeedPage(signedIn: Boolean, onLogin: () -> Unit) {
 
 @Composable
 private fun FeedPostCard(post: SocialPost, currentUid: String, currentUserName: String, db: FirebaseFirestore) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val isDev = currentUid == OMLET_DEV_UID
+    var showPostMenu by remember(post.id) { mutableStateOf(false) }
     var liked by remember(post.id, currentUid) { mutableStateOf(false) }
     var likeCount by remember(post.id) { mutableIntStateOf(0) }
     var comments by remember(post.id) { mutableStateOf<List<com.google.firebase.firestore.DocumentSnapshot>>(emptyList()) }
@@ -885,7 +888,26 @@ private fun FeedPostCard(post: SocialPost, currentUid: String, currentUserName: 
                 NameWithDevBadge(post.authorName, post.authorUid, nameSize = 13.sp)
                 Text(post.createdAt?.toDate()?.let { java.text.SimpleDateFormat("dd/MM/yyyy · HH:mm", Locale.getDefault()).format(it) } ?: "Vừa đăng", color = Muted, fontSize = 10.sp)
             }
-            Icon(Icons.Default.Public, null, tint = Muted, modifier = Modifier.size(17.dp))
+            if (post.authorUid == currentUid || isDev) {
+                Box {
+                    IconButton(onClick = { showPostMenu = true }) { Icon(Icons.Default.MoreVert, "Tùy chỉnh bài đăng", tint = Muted) }
+                    DropdownMenu(expanded = showPostMenu, onDismissRequest = { showPostMenu = false }) {
+                        DropdownMenuItem(text = { Text("Chia sẻ") }, leadingIcon = { Icon(Icons.Default.Share, null) }, onClick = {
+                            showPostMenu = false
+                            val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, post.text + " | Mã bài: " + post.id) }
+                            context.startActivity(Intent.createChooser(send, "Chia sẻ bài đăng"))
+                        })
+                        if (isDev) DropdownMenuItem(text = { Text("Ghim bài đăng") }, leadingIcon = { Icon(Icons.Default.PushPin, null) }, onClick = {
+                            showPostMenu = false
+                            db.collection("posts").document(post.id).update(mapOf("isPinned" to true, "pinnedAt" to FieldValue.serverTimestamp(), "pinnedBy" to currentUid))
+                        })
+                        DropdownMenuItem(text = { Text("Xóa bài đăng", color = Color(0xFFFF7070)) }, leadingIcon = { Icon(Icons.Default.Delete, null, tint = Color(0xFFFF7070)) }, onClick = {
+                            showPostMenu = false
+                            db.collection("posts").document(post.id).delete()
+                        })
+                    }
+                }
+            } else Icon(Icons.Default.Public, null, tint = Muted, modifier = Modifier.size(17.dp))
         }
         if (post.text.isNotBlank()) Text(post.text, color = Color(0xFFEAF2F8), fontSize = 14.sp, lineHeight = 20.sp)
         if (post.mediaUrl.isNotBlank() && post.mediaType == "image") AsyncImage(model = post.mediaUrl, contentDescription = "Ảnh bài viết",
