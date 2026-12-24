@@ -91,12 +91,12 @@ private fun NameWithDevBadge(
         Text(name.ifBlank { "Game thủ" }, color = nameColor, fontWeight = nameWeight, fontSize = nameSize)
         if (accountUid == OMLET_DEV_UID) {
             Text(
-                "[Dev]",
+                "4",
                 color = Color.White,
-                fontSize = (nameSize.value - 2f).coerceAtLeast(9f).sp,
-                fontWeight = FontWeight.ExtraBold,
-                modifier = Modifier.background(Color(0xFF087BFF), RoundedCornerShape(5.dp))
-                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                fontSize = (nameSize.value - 1f).coerceAtLeast(10f).sp,
+                fontWeight = FontWeight.Black,
+                modifier = Modifier.background(Color(0xFF087BFF), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 1.dp)
             )
         }
     }
@@ -608,19 +608,19 @@ fun OmletApp(openNotificationsInitially: Boolean = false) {
                             ) {
                                 Box(
                                     Modifier.size(52.dp)
-                                        .shadow(10.dp, CircleShape)
+                                        .shadow(10.dp, RoundedCornerShape(16.dp))
                                         .background(
                                             Brush.radialGradient(
                                                 listOf(Color(0xFF63D7FF), Color(0xFF168BFF), Color(0xFF0754C7))
                                             ),
-                                            CircleShape
+                                            RoundedCornerShape(16.dp)
                                         )
-                                        .border(1.5.dp, Color.White.copy(alpha = .9f), CircleShape),
+                                        .border(1.5.dp, Color.White.copy(alpha = .9f), RoundedCornerShape(16.dp)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(Icons.Default.Add, "Đăng bài", tint = Color.White, modifier = Modifier.size(34.dp))
                                 }
-                                Text("Đăng bài", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                // Nút đăng bài chỉ hiển thị biểu tượng dấu cộng.
                             }
                         } else {
                             Column(
@@ -1295,7 +1295,7 @@ private fun ChatPage(signedIn: Boolean, onLogin: () -> Unit, onConversationOpenC
                     messages = snap?.documents ?: emptyList()
                     val isFriend = friends.any { it.uid == target.uid }
                     val mySent = snap?.documents?.count { it.getString("senderUid") == uid } ?: 0
-                    messageLimitReached = !isFriend && !messageRequestAccepted && mySent >= 3
+                    messageLimitReached = uid != OMLET_DEV_UID && !isFriend && !messageRequestAccepted && mySent >= 3
                 }
             onDispose { conversationReg.remove(); messagesReg.remove() }
         }
